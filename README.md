@@ -6,7 +6,9 @@ A Blender extension that takes a part from CAD to FEA results in one sidebar tab
 1. **Part**: import a STEP (whole CAD faces) or STL/OBJ, or use any mesh object
 2. **Face groups**: click faces, assign them to named groups (`support`, `load`, ...)
 3. **Volume mesh**: Gmsh tetrahedral mesh with one physical group per face group
-4. **Material**, 5. **Supports & loads**, 6. **Run** on a [FeniCSx-server](https://fea.roboticos.co),
+4. **Material** (PLA and other FDM plastics, resin, metals, or silicones such as Ecoflex
+   for a large-deformation hyperelastic solve with optional rigid-obstacle contact),
+5. **Supports & loads**, 6. **Run** on a [FeniCSx-server](https://fea.roboticos.co),
 7. **Results**: coloured safety factor / stress / displacement, deformation ×, report, ParaView
 
 It merges two earlier add-ons, BlendGmsh (steps 1-3) and FEniCSx CAE (steps 4-7).
@@ -74,6 +76,7 @@ blendfea/                 the extension (exactly what ships, plus gmsh wheels wh
   mesh/                   steps 1-3  (scene data: scene.fembc_main, fembc_groups)
   fea/                    steps 4-7  (scene data: scene.fx_cae); core.py is bpy-free
   fea/fxclient.py         server client, synced from FeniCSx-server (see below)
+  fea/materials.py        material list from the server; materials.json is the offline copy
   lib/matching_library/   the mesher, run as `python -m matching_library` in a subprocess
   lib/step_converter/     STEP tessellation for the face picker
 tests/lib, tests/core     pytest (needs gmsh + numpy; no Blender)
@@ -118,6 +121,16 @@ doesn't need.
 copies it in before building. The build stops if its `API_VERSION` isn't in
 `SUPPORTED_SERVER_API` (`blendfea/__init__.py`). Test against that server, then add
 the version. At runtime, *Test connection* warns about a mismatch.
+
+Materials are defined only on the server (`server/fxserver/materials.py`). The Material
+dropdown is filled from its `GET /api/materials`. Each preset there says which analysis
+it needs (`analysis`: static or hyperelastic) and its failure criterion (FDM presets show
+the build direction). Offline, the add-on uses the last list it fetched (kept in its user
+folder), else `blendfea/fea/materials.json`, which `--fxclient` refreshes from the server
+repo. A test fails when that snapshot is out of date with a server checkout next to this
+repo. Dropdown values are stored per name (`blendfea/fea/materials.py`), so a changed
+list never switches the material of a saved .blend. A preset the server doesn't have is
+marked and blocks Solve.
 
 ## Status
 

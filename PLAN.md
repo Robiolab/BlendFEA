@@ -274,6 +274,10 @@ Changes from the plan
   logic, never the add-on, and failed on Windows. `tests/blender/run_workflow.py`
   checks the real behaviour.
 
+Phase 4 for FeniCSx-server is done (its commits `be3326d`, `60249cd`): `blender/`,
+`scripts/build_addon.py` and `dist/` are gone, the README points here, and a
+`.gitignore` covers `__pycache__`, `dist/` and `.env`.
+
 Verified on Windows x64, Blender 5.1
 - pytest: 102 passed, 1 skipped (pyvista), in an environment without scipy.
 - Windows package in an empty profile, in a Blender whose Python has no gmsh/scipy/jsonschema:
@@ -288,7 +292,4 @@ Verified on Windows x64, Blender 5.1
 Open
 - **Linux and macOS packages:** built, but not run on those systems. Linux needs the
   libraries in the README; the add-on now names them if gmsh fails to load.
-- **Phase 4 (FeniCSx-server):** remove `blender/`, `scripts/build_addon.py` and `dist/`,
-  and point the README at BlendFEA. Also, the `2baefb1` commit added `__pycache__` files
-  and `dist/*.zip`; add a `.gitignore`.
 - Phase 5 polish.

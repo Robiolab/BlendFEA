@@ -12,14 +12,29 @@ import bpy
 import numpy as np
 
 from . import core, fxclient
+from . import materials as matlib
 from .props import ADDON_ID
 
 # Shared with the network thread. Only timers touch bpy data.
 _job = {"lock": threading.Lock(), "thread": None, "status": None, "error": None,
         "downloaded": None, "scene": None, "imported": False}
-_materials: dict = {}   # cached from the server: name -> properties
 # Connection state shown in the panel: unknown / checking / ok / auth / unreachable / error
 _conn = {"state": "unknown", "msg": "", "thread": None, "server": ""}
+
+
+def _fetch_materials(cl):
+    """Refresh the material catalog from the server (also caches it on disk)."""
+    try:
+        matlib.set_from_server(cl.materials())
+    except Exception:
+        pass
+
+
+def materials_cache_path():
+    try:
+        return os.path.join(bpy.utils.extension_path_user(ADDON_ID, create=True), "materials.json")
+    except Exception:       # dev setups without an extension user folder
+        return None
 
 
 def prefs(context=None):
@@ -125,7 +140,8 @@ class BLENDFEA_OT_bc_add(bpy.types.Operator):
     @classmethod
     def description(cls, context, props):
         what = {"fixed": "a fixed support", "displacement": "a displacement / roller support",
-                "force": "a force", "pressure": "a pressure"}.get(props.type, props.type)
+                "force": "a force", "pressure": "a pressure",
+                "contact": "contact with a rigid obstacle"}.get(props.type, props.type)
         return f"Add {what}" + (f" on '{props.group}'" if props.group else "")
 
     def execute(self, context):
@@ -167,15 +183,14 @@ def check_connection(context=None):
         cl = client(context)
     except Exception:   # add-on not fully registered yet
         return
+    if cl.server != _conn.get("server"):
+        matlib.reset()          # another server: its own material list
     _conn.update(state="checking", msg=f"Checking {cl.server} ...", server=cl.server)
 
     def work():
         kind, msg, _ = cl.check()
         if kind == "ok":
-            try:
-                _materials.update(cl.materials())
-            except Exception:
-                pass
+            _fetch_materials(cl)
         _conn.update(state=kind, msg=msg)
 
     _conn["thread"] = threading.Thread(target=work, daemon=True)
@@ -203,10 +218,7 @@ class BLENDFEA_OT_check_server(bpy.types.Operator):
         kind, msg, _ = client(context).check()
         _conn.update(state=kind, msg=msg, server=client(context).server)
         if kind == "ok":
-            try:
-                _materials.update(client(context).materials())
-            except fxclient.FxError:
-                pass
+            _fetch_materials(client(context))
             self.report({"INFO"}, msg)
             return {"FINISHED"}
         self.report({"ERROR"}, msg)
@@ -231,11 +243,8 @@ def _worker(cl, out_root, auto_download, spec=None, mesh_path=None, job_id=None)
         with _job["lock"]:
             _job.update(kw)
     try:
-        if not _materials:
-            try:
-                _materials.update(cl.materials())
-            except Exception:
-                pass
+        if matlib.source() != "server":
+            _fetch_materials(cl)
         def prog(label):
             return lambda done, total: put(transfer=(
                 f"{label} {done / 1e6:.1f}" + (f" / {total / 1e6:.1f} MB" if total else " MB")))
@@ -322,7 +331,11 @@ def _start(context, **kw):
 
 class _SubmitBase:
     """Shared by Solve and Check (registered bpy classes must not subclass each other)."""
-    ANALYSIS = "static"
+    ANALYSIS = "solve"      # "solve" = static or hyperelastic, decided by the material
+
+    @classmethod
+    def _analysis(cls, p):
+        return core.solve_analysis(p) if cls.ANALYSIS == "solve" else cls.ANALYSIS
 
     @classmethod
     def poll(cls, context):
@@ -330,7 +343,7 @@ class _SubmitBase:
             cls.poll_message_set("A job is still running")
             return False
         p = context.scene.fx_cae
-        probs = core.checklist(p, os.path.isfile(bpy.path.abspath(p.msh_path)), cls.ANALYSIS)
+        probs = core.checklist(p, os.path.isfile(bpy.path.abspath(p.msh_path)), cls._analysis(p))
         if probs:
             cls.poll_message_set(probs[0])
             return False
@@ -341,17 +354,18 @@ class _SubmitBase:
         path = bpy.path.abspath(p.msh_path)
         if msh_changed(p, path):
             scan_groups(p)  # the file changed under us
-        probs = core.checklist(p, True, self.ANALYSIS)
+        analysis = self._analysis(p)
+        probs = core.checklist(p, True, analysis)
         if probs:
             self.report({"ERROR"}, probs[0])
             return {"CANCELLED"}
         spec = core.build_spec(p, {"blender": bpy.app.version_string,
-                                   "blend": bpy.data.filepath, "mesh": path}, self.ANALYSIS)
+                                   "blend": bpy.data.filepath, "mesh": path}, analysis)
         ob = context.active_object
         if ob is not None and "fea_job" not in ob:
             p.source_object = ob.name
         p.job_state, p.job_stage, p.job_error, p.job_id, p.job_summary = "uploading", "", "", "", ""
-        p.results_path, p.last_analysis = "", self.ANALYSIS
+        p.results_path, p.last_analysis = "", analysis
         _start(context, spec=spec, mesh_path=path)
         return {"FINISHED"}
 
@@ -359,8 +373,9 @@ class _SubmitBase:
 class BLENDFEA_OT_submit(_SubmitBase, bpy.types.Operator):
     bl_idname = "blendfea.submit"
     bl_label = "Solve"
-    bl_description = "Upload the mesh, supports and loads to the FEniCSx server and solve"
-    ANALYSIS = "static"
+    bl_description = ("Upload the mesh, supports and loads to the FEniCSx server and solve "
+                      "(linear static, or hyperelastic for elastomer materials)")
+    ANALYSIS = "solve"
 
 
 class BLENDFEA_OT_check(_SubmitBase, bpy.types.Operator):
@@ -696,10 +711,14 @@ def import_results(context, folder, scene=None):
                                                      summ.get("max_von_mises_excl_supports_MPa")))
     if "disp_magnitude" in d:
         _set_colors(me, "disp_magnitude", core.seq_colors(d["disp_magnitude"]))
+    if "strain_max" in d:
+        _set_colors(me, "strain_max", core.seq_colors(
+            np.maximum(d["strain_max"], 0.0), summ.get("max_strain_excl_supports")))
     bcp = np.zeros(len(pts), int)   # per-triangle BC id spread to points
     np.maximum.at(bcp, tris.ravel(), np.repeat(d["bc"], 3))
     _set_colors(me, "bc", core.bc_colors(bcp))
-    for k in ("sf", "von_mises", "disp_magnitude", "s1", "s3", "layer_normal", "layer_shear"):
+    for k in ("sf", "von_mises", "disp_magnitude", "s1", "s3", "layer_normal", "layer_shear",
+              "strain_max", "J", "contact_pressure"):
         if k in d:
             a = me.attributes.new(f"fea_{k}", "FLOAT", "POINT")
             a.data.foreach_set("value", d[k].astype(np.float32))
@@ -721,7 +740,9 @@ def import_results(context, folder, scene=None):
         obj.shape_key_add(name="Undeformed")
         obj.shape_key_add(name="Deformed")
         # Auto: largest displacement shows as ~8% of the part size, rounded to 1-2-5
-        obj["fea_auto_scale"] = auto_deform_scale(0.08 * diag / umax)
+        # Hyperelastic results are large-deformation: true scale is the only honest view
+        obj["fea_auto_scale"] = (1.0 if "max_strain" in summ
+                                 else auto_deform_scale(0.08 * diag / umax))
         p.deform_scale = obj["fea_auto_scale"]
         apply_deformation(obj, p.deform_scale)
 
@@ -833,6 +854,7 @@ classes = (BLENDFEA_OT_scan_groups, BLENDFEA_OT_bc_add, BLENDFEA_OT_bc_remove, B
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    matlib.set_cache_path(materials_cache_path())
     bpy.app.timers.register(_initial_check, first_interval=1.5)
 
 

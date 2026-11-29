@@ -129,6 +129,10 @@ class Client:
         h = {"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
         if self.token:
             h["X-API-Key"] = self.token
+        elif path != "/api/health":
+            # Not even sent: say so instead of a 401 that reads like a wrong token.
+            raise FxError("No API token set. Run `python fxclient.py login` (or set FX_TOKEN) "
+                          "and paste FX_TOKEN from the server's .env.", 401)
         req = urllib.request.Request(self.server + path, data=body, method=method, headers=h)
         try:
             return urllib.request.urlopen(req, timeout=self.timeout)
@@ -380,7 +384,15 @@ def main(argv=None):
             for name, m in c.materials().items():
                 print(f"{name:16s} {m['description']}")
         elif a.cmd == "health":
-            print(c.check()[1])
+            if not a.token:
+                # /api/health is public: check reachability without a token.
+                h = c.health()
+                print(f"Server is up at {c.server} (API v{h.get('api_version', '?')}). "
+                      "No token set: run `fxclient.py login` before other commands.")
+                return 0
+            kind, msg, _ = c.check()
+            print(msg)
+            return 0 if kind == "ok" else 1
         elif a.cmd == "info":
             print(json.dumps(c.info(), indent=2))
         elif a.cmd == "keep":

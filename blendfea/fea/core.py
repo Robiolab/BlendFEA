@@ -8,8 +8,10 @@ import numpy as np
 
 try:
     from . import fxclient
+    from . import materials as matlib
 except ImportError:          # imported as a plain module (tests)
     import fxclient
+    import materials as matlib
 
 
 def read_msh_groups(path: str) -> list[tuple[int, str]]:
@@ -101,6 +103,39 @@ DIR_LABEL = {"NEG_Z": "-Z", "POS_Z": "+Z", "NEG_X": "-X", "POS_X": "+X", "NEG_Y"
              "POS_Y": "+Y", "NORMAL": "push", "CUSTOM": ""}
 
 
+def solve_analysis(p) -> str:
+    """The analysis the Solve button runs: what the server says the material needs
+    (hyperelastic for elastomers, else linear static)."""
+    return matlib.analysis_for(p.material)
+
+
+def obstacle_value(bc, units="mm") -> dict:
+    """Spec 'obstacle' dict for a contact BC (all lengths in mm).
+
+    With bc.ob_object set, its world position and local Z axis are used
+    (scene coordinates are in mesh units, hence the unit factor).
+    """
+    uf = UNIT_TO_MM.get(units, 1.0)
+    obj = getattr(bc, "ob_object", None)
+    if obj is not None:
+        m = obj.matrix_world
+        point = [float(c) * uf for c in m.translation]
+        z = [float(m[i][2]) for i in range(3)]
+        n = float(np.linalg.norm(z)) or 1.0
+        direction = [c / n for c in z]
+    else:
+        point = [float(c) for c in bc.ob_point]
+        direction = [float(c) for c in bc.ob_normal]
+    ob = {"kind": bc.ob_kind, "point": point, "motion": [float(c) for c in bc.ob_motion]}
+    if bc.ob_kind == "plane":
+        ob["normal"] = direction
+    else:
+        ob["radius"] = float(bc.ob_radius)
+        if bc.ob_kind == "cylinder":
+            ob["axis"] = direction
+    return ob
+
+
 def force_value(bc):
     """Spec value for a force BC: vector [N], or scalar [N] for 'push on face'."""
     if bc.force_dir == "NORMAL":
@@ -117,6 +152,9 @@ def bc_label(bc) -> str:
         return f"{bc.force_mag:g} N {DIR_LABEL[bc.force_dir]}"
     if bc.type == "pressure":
         return f"{bc.pressure:g} MPa"
+    if bc.type == "contact":
+        mv = ", ".join(f"{c:g}" for c in bc.ob_motion)
+        return f"{bc.ob_kind} moves ({mv}) mm"
     if bc.type == "displacement":
         return " ".join(f"{'xyz'[i]}={bc.disp[i]:g}" if bc.disp_mask[i] else f"{'xyz'[i]} free"
                         for i in range(3))
@@ -140,6 +178,9 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
             bcs.append({"group": bc.group, "type": "force", "value": force_value(bc)})
         elif bc.type == "pressure":
             bcs.append({"group": bc.group, "type": "pressure", "value": float(bc.pressure)})
+        elif bc.type == "contact":
+            bcs.append({"group": bc.group, "type": "contact",
+                        "obstacle": obstacle_value(bc, p.units)})
     overrides = {}
     if abs(p.stiffness_scale - 1.0) > 1e-9:
         overrides["stiffness_scale"] = float(p.stiffness_scale)
@@ -159,21 +200,40 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
         "solver": {"type": p.solver, "np": int(p.np)},
         "client": client_info or {},
     }
+    if matlib.is_hyper(p.material):
+        spec["hyperelastic"] = {
+            "model": None if p.hyper_model == "MATERIAL" else p.hyper_model,
+            "formulation": p.hyper_formulation, "load_steps": int(p.load_steps)}
+        if spec["element_order"] == 1 and p.hyper_formulation != "displacement":
+            spec["element_order"] = 2      # mixed u-p needs P2/P1
     return spec
 
 
 def validate_spec(spec: dict, mesh_groups: list[str] | None) -> list[str]:
     errs = []
-    if spec["analysis"] == "static":
+    if spec["analysis"] in ("static", "hyperelastic"):
         if not any(b["type"] in ("fixed", "displacement") for b in spec["bcs"]):
             errs.append("Add at least one Fixed or Displacement support")
-        if not any(b["type"] in ("force", "pressure") for b in spec["bcs"]) and not spec["acceleration_g"]:
-            errs.append("No loads defined (force, pressure or self weight)")
+        if not _has_load(spec["bcs"], spec["acceleration_g"]):
+            errs.append("No loads defined (force, pressure, self weight, contact or a "
+                        "non-zero displacement)")
+    if spec["analysis"] == "static" and any(b["type"] == "contact" for b in spec["bcs"]):
+        errs.append("Contact needs an elastomer material (hyperelastic analysis)")
     if mesh_groups is not None:
         for b in spec["bcs"]:
             if b["group"] not in mesh_groups:
                 errs.append(f"Group '{b['group']}' is not in the mesh ({', '.join(mesh_groups)})")
     return errs
+
+
+def _has_load(bcs, gravity) -> bool:
+    """bcs: spec dicts. A non-zero prescribed displacement also loads the part."""
+    for b in bcs:
+        if b["type"] in ("force", "pressure", "contact"):
+            return True
+        if b["type"] == "displacement" and any(v for v in b["value"] if v is not None):
+            return True
+    return bool(gravity)
 
 
 def checklist(p, mesh_ok: bool, analysis="static") -> list[str]:
@@ -191,11 +251,20 @@ def checklist(p, mesh_ok: bool, analysis="static") -> list[str]:
             probs.append(f"A {b.type} entry has no group")
         elif b.group not in groups:
             probs.append(f"Group '{b.group}' is not in this mesh")
-    if analysis == "static":
+    if matlib.missing(p.material):
+        probs.append(f"Material '{p.material}' is not on this server: pick another one")
+    hyper = matlib.is_hyper(p.material)
+    if any(b.type == "contact" for b in active) and not hyper:
+        probs.append("Contact needs an elastomer material (e.g. Ecoflex): linear static "
+                     "analysis has no contact")
+    if analysis in ("static", "hyperelastic"):
         if not any(b.type in ("fixed", "displacement") for b in active):
             probs.append("Add a support (Fixed or Displacement)")
-        if not any(b.type in ("force", "pressure") for b in active) and not p.gravity:
-            probs.append("Add a load (Force, Pressure or Self weight)")
+        loads = [{"type": b.type, "value": [b.disp[i] if b.disp_mask[i] else None for i in range(3)]}
+                 for b in active]
+        if not _has_load(loads, p.gravity):
+            probs.append("Add a load (Force, Pressure, Self weight" +
+                         (", Contact or a non-zero displacement)" if hyper else ")"))
     return probs
 
 

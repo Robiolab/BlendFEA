@@ -7,20 +7,26 @@ from bpy.props import (BoolProperty, BoolVectorProperty, CollectionProperty, Enu
                        FloatProperty, FloatVectorProperty, IntProperty, PointerProperty,
                        StringProperty)
 
-# Mirrors fxserver/materials.py (names only; values live on the server)
-MATERIAL_ITEMS = [
-    ("PLA", "PLA (FDM)", "PLA, 100% infill, layer-aware failure check"),
-    ("PLA+", "PLA+ (FDM)", "Toughened PLA"),
-    ("PETG", "PETG (FDM)", ""),
-    ("ABS", "ABS (FDM)", ""),
-    ("ASA", "ASA (FDM)", ""),
-    ("PA12-CF", "PA12-CF (FDM)", "Carbon filled nylon"),
-    ("Resin-Standard", "Standard resin (SLA)", "Brittle, Rankine criterion"),
-    ("Al-6061-T6", "Aluminium 6061-T6", "von Mises"),
-    ("Steel-S235", "Steel S235", "von Mises"),
-    ("Steel-S355", "Steel S355", "von Mises"),
-    ("SS-304", "Stainless 304", "von Mises"),
-]
+from . import materials as matlib
+
+
+def _material_items(self, context):
+    # The server's list (see materials.py); keeps the current choice even if unknown
+    try:
+        cur = self.get("material")
+        name = next((n for n, m in matlib.catalog().items() if matlib.number(n) == cur), None)
+        if name is None and self.material_name and matlib.number(self.material_name) == cur:
+            name = self.material_name       # a preset this server doesn't list
+        if name is None and isinstance(cur, int) and cur < len(matlib.LEGACY):
+            name = matlib.LEGACY[cur]
+    except Exception:
+        name = None
+    return matlib.enum_items(name)
+
+
+def _material_changed(self, context):
+    self.material_name = self.material
+
 
 BC_TYPES = [
     ("fixed", "Fixed", "All displacements zero", "PINNED", 0),
@@ -28,6 +34,15 @@ BC_TYPES = [
      "Prescribe chosen components (others free). Use 0 for a roller/symmetry", "CON_LOCLIKE", 1),
     ("force", "Force", "Total force [N] spread uniformly over the faces", "FORCE_FORCE", 2),
     ("pressure", "Pressure", "Pressure [MPa], positive pushes into the surface", "FORCE_WIND", 3),
+    ("contact", "Contact (rigid obstacle)",
+     "These faces may touch a rigid plane / sphere / cylinder that moves into the part "
+     "(elastomer materials only)", "MOD_PHYSICS", 4),
+]
+
+OBSTACLE_KINDS = [
+    ("plane", "Plane", "Infinite rigid plane (a plate)", "MESH_PLANE", 0),
+    ("sphere", "Sphere", "Rigid sphere (an indenter or ball)", "MESH_UVSPHERE", 1),
+    ("cylinder", "Cylinder", "Infinite rigid cylinder (a pin or roller)", "MESH_CYLINDER", 2),
 ]
 
 
@@ -123,6 +138,24 @@ class BlendFEABC(bpy.types.PropertyGroup):
     disp_mask: BoolVectorProperty(name="Constrain", size=3, default=(False, False, True),
                                   subtype="XYZ")
     enabled: BoolProperty(name="Enabled", default=True)
+    # contact obstacle (lengths in mm, like all BC values)
+    ob_kind: EnumProperty(name="Obstacle", items=OBSTACLE_KINDS, default="plane")
+    ob_object: PointerProperty(
+        name="Place from object", type=bpy.types.Object,
+        description="Take the obstacle position (and its local Z axis as plane normal / "
+                    "cylinder axis) from this object, e.g. an Empty. Leave empty to type values")
+    ob_point: FloatVectorProperty(name="Point [mm]", size=3, default=(0.0, 0.0, 0.0),
+                                  subtype="XYZ", precision=3,
+                                  description="Plane: a point on it. Sphere: centre. "
+                                              "Cylinder: a point on the axis")
+    ob_normal: FloatVectorProperty(name="Normal / axis", size=3, default=(0.0, 0.0, -1.0),
+                                   subtype="XYZ",
+                                   description="Plane: normal pointing from the plate TOWARD "
+                                               "the part. Cylinder: axis direction")
+    ob_radius: FloatProperty(name="Radius [mm]", default=5.0, min=1e-6, precision=3)
+    ob_motion: FloatVectorProperty(name="Moves by [mm]", size=3, default=(0.0, 0.0, -1.0),
+                                   subtype="XYZ", precision=3,
+                                   description="Rigid translation reached at the full load")
 
 
 class BlendFEAJobProps(bpy.types.PropertyGroup):
@@ -145,8 +178,24 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
         description="Length unit of the mesh coordinates. Loads are always N / MPa / mm")
     analysis: EnumProperty(name="Analysis", default="static", items=[
         ("static", "Linear static", "Solve and check failure"),
+        ("hyperelastic", "Hyperelastic", "Large deformation (elastomers)"),
         ("mesh_check", "Mesh check only", "Load mesh, report groups/areas/mass - no solve")])
-    material: EnumProperty(name="Material", items=MATERIAL_ITEMS, default="PLA")
+    # Items come from the server (materials.py); stored numbers are stable per name
+    material: EnumProperty(name="Material", items=_material_items, default=0,
+                           update=_material_changed,
+                           description="Material preset from the server's library")
+    material_name: StringProperty(default="")   # the chosen name, kept for unknown presets
+    hyper_model: EnumProperty(name="Model", default="MATERIAL", items=[
+        ("MATERIAL", "Material default", "Use the model the material was fitted with"),
+        ("neo_hookean", "Neo-Hookean", "C10"),
+        ("mooney_rivlin", "Mooney-Rivlin", "C10, C01"),
+        ("yeoh", "Yeoh", "C10, C20, C30 (good for silicones at large stretch)")])
+    hyper_formulation: EnumProperty(name="Formulation", default="auto", items=[
+        ("auto", "Auto", "Mixed u-p for nearly incompressible materials"),
+        ("mixed_up", "Mixed u-p", "Displacement + pressure (no locking)"),
+        ("displacement", "Displacement only", "Faster; only for compressible materials")])
+    load_steps: IntProperty(name="Load steps", default=10, min=1, max=500,
+                            description="Increments from 0 to the full load (more = more robust)")
     stiffness_scale: FloatProperty(name="Stiffness scale", default=1.0, min=0.01, max=2.0,
                                    description="Multiply E (e.g. 0.7-0.9 for partial infill)")
     strength_scale: FloatProperty(name="Strength scale", default=1.0, min=0.01, max=2.0,
@@ -182,7 +231,8 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
     show_advanced: BoolProperty(default=False)
     color_field: EnumProperty(name="Show", default="sf", items=[
         ("sf", "Safety factor", ""), ("von_mises", "von Mises", ""),
-        ("disp_magnitude", "Displacement", ""), ("bc", "BCs", "")])
+        ("disp_magnitude", "Displacement", ""), ("strain_max", "Strain", ""),
+        ("bc", "BCs", "")])
     deform_scale: FloatProperty(
         name="Deformation ×", default=1.0, min=0.0, soft_max=10000.0, precision=1, step=100,
         update=_deform_changed,

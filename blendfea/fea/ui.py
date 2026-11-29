@@ -7,6 +7,7 @@ import textwrap
 import bpy
 
 from . import core, ops
+from . import materials as matlib
 from ..mesh import operators as mesh_ops
 from .. import compat
 from .props import BC_TYPES
@@ -14,8 +15,8 @@ from .props import BC_TYPES
 BC_ICON = {t[0]: t[3] for t in BC_TYPES}
 STATE_ICON = {"done": "CHECKMARK", "failed": "ERROR", "error": "ERROR", "cancelled": "CANCEL",
               "running": "SORTTIME", "queued": "TIME", "uploading": "EXPORT", "loading": "IMPORT"}
-VERDICT_ICON = {"PASS": "CHECKMARK", "MARGINAL": "ERROR", "FAIL": "CANCEL"}
-FDM = {"PLA", "PLA+", "PETG", "ABS", "ASA", "PA12-CF"}
+VERDICT_ICON = {"PASS": "CHECKMARK", "MARGINAL": "ERROR", "FAIL": "CANCEL",
+                "INCOMPLETE": "ERROR"}
 
 # Colour swatch icons: STRIP_COLOR_* since Blender 4.4, SEQUENCE_COLOR_* before
 _ICONS = bpy.types.UILayout.bl_rna.functions["label"].parameters["icon"].enum_items.keys()
@@ -181,16 +182,25 @@ class BLENDFEA_PT_material(_Base, bpy.types.Panel):
         p = context.scene.fx_cae
         L = self.layout
         L.prop(p, "material", text="")
-        m = ops._materials.get(p.material)
-        if m:
-            if m["criterion"] == "fdm":
-                txt = f"E {m['E']:g} · along layers {m['Xt']:g} · across {m['Zt']:g} MPa"
-            elif m["criterion"] == "von_mises":
-                txt = f"E {m['E']:g} · yield {m['Sy']:g} MPa"
-            else:
-                txt = f"E {m['E']:g} · tensile {m['Xt']:g} MPa"
-            L.label(text=txt, icon="INFO")
-        if p.material in FDM:
+        m = matlib.get(p.material)
+        if matlib.missing(p.material):
+            _wrap(L, f"'{p.material}' is not in this server's material list", icon="ERROR",
+                  alert=True)
+        elif m:
+            L.label(text=self._summary(m), icon="INFO")
+        if matlib.source() != "server":
+            L.label(text="Material list from " + ("the last server" if matlib.source() == "cache"
+                                                  else "this add-on version") + " (offline)",
+                    icon="BLANK1")
+        hyper = matlib.is_hyper(p.material)
+        if hyper:
+            _wrap(L, "Elastomer: Solve runs a large-deformation hyperelastic analysis. "
+                     "The check compares peak strain with the elongation at break.", icon="INFO")
+            col = L.column(align=True)
+            col.prop(p, "hyper_model", text="Model")
+            col.prop(p, "hyper_formulation", text="")
+            col.prop(p, "load_steps")
+        if matlib.is_fdm(p.material):
             L.label(text="Layers stack along (print direction):")
             row = L.row()
             row.prop(p, "build_axis", expand=True)
@@ -198,8 +208,25 @@ class BLENDFEA_PT_material(_Base, bpy.types.Panel):
                 L.prop(p, "build_custom", text="")
         col = L.column(align=True)
         col.prop(p, "stiffness_scale", text="Stiffness x")
-        col.prop(p, "strength_scale", text="Strength x")
+        col.prop(p, "strength_scale", text="Elongation x" if hyper else "Strength x")
         col.prop(p, "target_sf", text="Target SF (0 = default)")
+
+    @staticmethod
+    def _summary(m):
+        """One line of key values; tolerant of fields a server may not send."""
+        c = m.get("criterion")
+        try:
+            if c == "fdm":
+                return f"E {m['E']:g} · along layers {m['Xt']:g} · across {m['Zt']:g} MPa"
+            if c == "von_mises":
+                return f"E {m['E']:g} · yield {m['Sy']:g} MPa"
+            if c == "strain":
+                e0 = m.get("E") or 6.0 * (m.get("C10", 0) + m.get("C01", 0))  # incompressible
+                return (f"Initial E {e0:.3g} MPa · elongation at break "
+                        f"{m['allow_strain'] * 100:.0f}%")
+            return f"E {m['E']:g} · tensile {m['Xt']:g} MPa"
+        except (KeyError, TypeError, ValueError):
+            return m.get("description", "")
 
 
 class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
@@ -223,7 +250,9 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                 icon = BC_ICON[used[0]] if used else "DOT"
                 txt = g.name + (f"  ({g.area:.4g} mm²)" if g.area >= 0 else "")
                 row.label(text=txt, icon=icon)
-                for t in ("fixed", "force", "pressure"):
+                quick = ("fixed", "force", "pressure") + (
+                    ("contact",) if matlib.is_hyper(p.material) else ())
+                for t in quick:
                     op = row.operator("blendfea.bc_add", text="", icon=BC_ICON[t])
                     op.type, op.group = t, g.name
             if any(g.name == "_untagged" for g in p.groups):
@@ -267,6 +296,23 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                     sub.enabled = bc.disp_mask[i]
                     sub.prop(bc, "disp", index=i, text="mm")
                 box.label(text="Unheld directions slide freely", icon="INFO")
+            elif bc.type == "contact":
+                box.prop(bc, "ob_kind", expand=True)
+                box.prop(bc, "ob_object")
+                if bc.ob_object is None:
+                    box.prop(bc, "ob_point")
+                    if bc.ob_kind != "sphere":
+                        box.prop(bc, "ob_normal",
+                                 text="Normal (toward part)" if bc.ob_kind == "plane" else "Axis")
+                else:
+                    box.label(text="Position from the object, " + (
+                        "local Z = normal toward the part" if bc.ob_kind == "plane" else
+                        "local Z = axis" if bc.ob_kind == "cylinder" else "centre"), icon="INFO")
+                if bc.ob_kind != "plane":
+                    box.prop(bc, "ob_radius")
+                box.prop(bc, "ob_motion")
+                _wrap(box, "Rigid, frictionless. It moves from its start position by this amount "
+                           "over the load steps. Lengths in mm.", icon="INFO")
         row = L.row(align=True)
         row.prop(p, "gravity")
         if p.gravity:
@@ -280,7 +326,8 @@ class BLENDFEA_PT_run(_Base, bpy.types.Panel):
     def draw(self, context):
         p = context.scene.fx_cae
         L = self.layout
-        probs = core.checklist(p, os.path.isfile(bpy.path.abspath(p.msh_path)))
+        probs = core.checklist(p, os.path.isfile(bpy.path.abspath(p.msh_path)),
+                               core.solve_analysis(p))
         if probs:
             box = L.box()
             for pr in probs:
@@ -302,7 +349,8 @@ class BLENDFEA_PT_run(_Base, bpy.types.Panel):
 
         if p.job_state:
             stage = p.job_stage if p.job_state == "running" and p.job_stage else ""
-            kind = "check" if p.last_analysis == "mesh_check" else "solve"
+            kind = {"mesh_check": "check", "hyperelastic": "hyperelastic solve"}.get(
+                p.last_analysis, "solve")
             row = L.row(align=True)
             row.label(text=f"{kind}: {p.job_state}" + (f" · {stage}" if stage else ""),
                       icon=STATE_ICON.get(p.job_state, "INFO"))
@@ -350,7 +398,7 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
             box = L.box()
             v = s.get("verdict", "")
             r = box.row()
-            r.alert = v == "FAIL"
+            r.alert = v in ("FAIL", "INCOMPLETE")
             r.label(text=v, icon=VERDICT_ICON.get(v, "INFO"))
             if s.get("headline"):
                 _wrap(box, s["headline"], 46)
@@ -391,8 +439,11 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
     def _legend(self, L, p, s):
         if p.last_analysis != "mesh_check":
             row = L.row(align=True)
-            for f, lab in (("sf", "Safety"), ("von_mises", "Stress"),
-                           ("disp_magnitude", "Displ."), ("bc", "BCs")):
+            fields = [("sf", "Safety"), ("von_mises", "Stress"), ("disp_magnitude", "Displ."),
+                      ("bc", "BCs")]
+            if p.last_analysis == "hyperelastic":
+                fields.insert(1, ("strain_max", "Strain"))
+            for f, lab in fields:
                 row.operator("blendfea.color_by", text=lab, depress=p.color_field == f).field = f
         field = "bc" if p.last_analysis == "mesh_check" else p.color_field
         col = L.column(align=True)
@@ -408,6 +459,12 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
             u = s.get("max_displacement_mm") or 0
             items = [(BLUE, "0 mm"), (GREEN, f"{u / 2:.3g}"),
                      (RED, f"{u:.3g} mm (max)")]
+        elif field == "strain_max":
+            e = s.get("max_strain_excl_supports") or s.get("max_strain") or 0
+            a = s.get("allow_strain")
+            items = [(BLUE, "0%"), (GREEN, f"{e * 50:.0f}%"), (RED, f"{e * 100:.0f}% (peak)")]
+            if a:
+                items.append(("INFO", f"elongation at break {a * 100:.0f}%"))
         else:
             items = [(BLUE, "support"), (RED, "load"),
                      (GREY, "free")]

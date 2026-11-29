@@ -121,6 +121,22 @@ def sync_fxclient(server_repo):
     dst = os.path.join(SRC, "fea", "fxclient.py")
     shutil.copyfile(src, dst)
     log(f"fxclient.py synced from {src}")
+    sync_materials(server_repo)
+
+
+def sync_materials(server_repo):
+    """Offline fallback for the material list (blendfea/fea/materials.json). At runtime the
+    add-on uses GET /api/materials; see blendfea/fea/materials.py."""
+    import importlib.util
+    import json
+    src = os.path.join(server_repo, "server", "fxserver", "materials.py")
+    spec = importlib.util.spec_from_file_location("_fx_materials", src)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)            # plain Python, no server dependencies
+    dst = os.path.join(SRC, "fea", "materials.json")
+    with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(mod.MATERIALS, fh, indent=1)
+    log(f"materials.json: {len(mod.MATERIALS)} presets from {src}")
 
 
 def check_api():
@@ -168,7 +184,7 @@ def find_blender(arg):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--blender", help="Blender 5.0+ executable")
-    ap.add_argument("--fxclient", metavar="SERVER_REPO", help="copy client/fxclient.py from this FeniCSx-server checkout first")
+    ap.add_argument("--fxclient", metavar="SERVER_REPO", help="copy client/fxclient.py and the material list from this FeniCSx-server checkout first")
     args = ap.parse_args()
 
     if args.fxclient:

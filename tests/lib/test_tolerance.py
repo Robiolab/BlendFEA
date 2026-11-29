@@ -42,7 +42,7 @@ def _make_plane_surface(z_val: float, n_pts: int = 5, tag_offset: int = 0) -> di
 
 def _make_unit_box_surface_data(n_pts: int = 5) -> dict:
     """Build synthetic surface_data for all 6 faces of a unit box [0,1]^3."""
-    from tests.lib.test_matcher import (
+    from .test_matcher import (
         _make_plane_surface_xy, _make_plane_surface_yz,
     )
 
