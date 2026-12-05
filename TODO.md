@@ -86,7 +86,7 @@ Open points:
   Spiral spring (PETG, OD 24): k = 93.7 N mm/rad from FEA (mesh converged) vs a 52.7
   estimate. The curve is asymmetric: it stiffens when wound one way and softens the other.
   Peak strain at the slot ends: 7.1 % at +65 deg. The slots nearly close (0.06 mm).
-- [ ] **Elastic support** `"spring"` (k_normal, k_tangential per area), all analyses.
+- [x] **Elastic support** `"spring"` (k_normal, k_tangential per area), all analyses.
 - [ ] **Load schedule per BC** (`"schedule": [[s, amplitude], ...]`), held during an
   out-and-back path. Client presets.
 - Later (design only):

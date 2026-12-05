@@ -325,6 +325,12 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                            "moment-rotation curve", icon="INFO")
                 _wrap(box, "A torque keeps its direction: beyond ~10 deg of turning use Rigid "
                            "motion (prescribe the angle, read the moment)", icon="ERROR")
+            elif bc.type == "spring":
+                box.prop(bc, "k_normal")
+                box.prop(bc, "k_tangential")
+                _wrap(box, "Springs spread over the faces, per mm² of face and mm of motion. "
+                           "A pad of modulus E and thickness h: k = E / h. The result lists "
+                           "the force the springs carry", icon="INFO")
             elif bc.type == "rigid":
                 row = box.row(align=True)
                 row.prop(bc, "rigid_point_mode", expand=True)
@@ -462,7 +468,8 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
 
         if s or p.last_analysis == "mesh_check":
             self._legend(L, p, s)
-        rx = s.get("reactions") or d.get("reactions")
+        rx = dict(s.get("reactions") or d.get("reactions") or {})
+        rx.update({f"{g} (springs)": v for g, v in (s.get("springs") or {}).items()})
         if rx:
             box = L.box()
             box.label(text="Support reactions (on the part, world axes)", icon="PINNED")

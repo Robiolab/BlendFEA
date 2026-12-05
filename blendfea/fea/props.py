@@ -42,6 +42,8 @@ BC_TYPES = [
     ("rigid", "Rigid motion", "The faces move as one rigid body: turned about a point by an "
      "angle and shifted. Reports the moment / force it takes (e.g. turning a spring's hub)",
      "ORIENTATION_GIMBAL", 6),
+    ("spring", "Elastic support", "The faces rest on springs (a soft pad, a foundation, a "
+     "fixture that gives): stiffness per area along and across the faces", "MOD_SOFT", 7),
 ]
 
 TORQUE_AXIS_ITEMS = [
@@ -169,6 +171,11 @@ class BlendFEABC(bpy.types.PropertyGroup):
                                           "turn the way the faces are twisted")
     torque: FloatVectorProperty(name="Torque [N mm]", size=3, default=(0.0, 0.0, 100.0),
                                 subtype="XYZ")
+    k_normal: FloatProperty(name="Normal [N/mm³]", default=1.0, min=0.0, precision=4,
+                            description="Force per area per mm of motion into / out of the "
+                                        "faces (e.g. a rubber pad: its E / its thickness)")
+    k_tangential: FloatProperty(name="Along [N/mm³]", default=0.0, min=0.0, precision=4,
+                                description="Force per area per mm of sliding along the faces")
     rigid_point_mode: EnumProperty(name="About", default="CENTROID", items=[
         ("CENTROID", "Centroid", "The centre of the group's faces"),
         ("CUSTOM", "Point", "A point you give [mm], e.g. the axis of a bore")])

@@ -711,8 +711,10 @@ def import_results(context, folder, scene=None):
         rx = res.get("reactions") or summ.get("reactions")
         if rx:     # world axes (a 2D job reports them in its cross-section frame)
             js = json.loads(p.job_summary) if p.job_summary else {}
-            js.setdefault("summary", {})["reactions"] = core.reactions_world(
-                rx, frame, (res.get("spec") or {}).get("units", "mm"))
+            units = (res.get("spec") or {}).get("units", "mm")
+            js.setdefault("summary", {})["reactions"] = core.reactions_world(rx, frame, units)
+            if summ.get("springs"):
+                js["summary"]["springs"] = core.reactions_world(summ["springs"], frame, units)
             p.job_summary = json.dumps(js)
     except (OSError, ValueError):
         pass

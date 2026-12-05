@@ -184,6 +184,8 @@ def rigid_value(bc) -> dict:
 
 
 def bc_label(bc) -> str:
+    if bc.type == "spring":
+        return f"k {bc.k_normal:g} / {bc.k_tangential:g} N/mm³"
     if bc.type == "rigid":
         ax = "custom" if bc.rigid_axis == "CUSTOM" else DIR_LABEL[bc.rigid_axis]
         out = f"{bc.rigid_angle:g} deg {ax}"
@@ -230,6 +232,9 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
             bcs.append({"group": bc.group, "type": "torque", "value": torque_value(bc)})
         elif bc.type == "rigid":
             bcs.append({"group": bc.group, "type": "rigid", **rigid_value(bc)})
+        elif bc.type == "spring":
+            bcs.append({"group": bc.group, "type": "spring", "k_normal": float(bc.k_normal),
+                        "k_tangential": float(bc.k_tangential)})
         elif bc.type == "contact":
             bcs.append({"group": bc.group, "type": "contact",
                         "obstacle": obstacle_value(bc, p.units)})
@@ -243,7 +248,7 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
         overrides["fatigue_strain"] = fat / 100.0
     spec = {
         # v1 unless a v2 feature is used, so older servers still take ordinary jobs
-        "api_version": 2 if any(b["type"] == "rigid" for b in bcs) else 1,
+        "api_version": 2 if any(b["type"] in ("rigid", "spring") for b in bcs) else 1,
         "name": p.job_name or "blender job",
         "units": p.units,
         "analysis": analysis or p.analysis,
@@ -274,7 +279,7 @@ def validate_spec(spec: dict, mesh_groups: list[str] | None) -> list[str]:
     errs = []
     if spec["analysis"] == "static" or spec["analysis"] in NONLINEAR:
         if not any(b["type"] in SUPPORT_TYPES for b in spec["bcs"]):
-            errs.append("Add at least one Fixed, Displacement or Rigid motion support")
+            errs.append("Add at least one Fixed, Displacement, Rigid motion or Elastic support")
         if not _has_load(spec["bcs"], spec["acceleration_g"]):
             errs.append("No loads defined (force, pressure, self weight, contact or a "
                         "non-zero displacement)")
@@ -301,7 +306,7 @@ def _has_load(bcs, gravity) -> bool:
     return bool(gravity)
 
 
-SUPPORT_TYPES = ("fixed", "displacement", "rigid")
+SUPPORT_TYPES = ("fixed", "displacement", "rigid", "spring")
 
 
 def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
@@ -319,9 +324,9 @@ def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
             probs.append(f"A {b.type} entry has no group")
         elif b.group not in groups:
             probs.append(f"Group '{b.group}' is not in this mesh")
-    if caps is not None and "rigid" not in caps and any(b.type == "rigid" for b in active):
-        probs.append("This server is too old for Rigid motion (needs API v2): update it, or use "
-                     "a Displacement / Torque instead")
+    for t, name in (("rigid", "Rigid motion"), ("spring", "Elastic support")):
+        if caps is not None and t not in caps and any(b.type == t for b in active):
+            probs.append(f"This server is too old for {name} (needs API v2): update it")
     if matlib.missing(p.material):
         probs.append(f"Material '{p.material}' is not on this server: pick another one")
     nonlinear = analysis in NONLINEAR
@@ -330,7 +335,7 @@ def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
                      "step 4 (or use an elastomer such as Ecoflex)")
     if analysis == "static" or nonlinear:
         if not any(b.type in SUPPORT_TYPES for b in active):
-            probs.append("Add a support (Fixed, Displacement or Rigid motion)")
+            probs.append("Add a support (Fixed, Displacement, Rigid motion or Elastic support)")
         loads = [{"type": b.type, "value": [b.disp[i] if b.disp_mask[i] else None for i in range(3)],
                   **(rigid_value(b) if b.type == "rigid" else {})} for b in active]
         if not _has_load(loads, p.gravity):

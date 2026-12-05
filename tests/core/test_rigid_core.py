@@ -75,3 +75,16 @@ def test_rigid_planar():
     errs = core.planar_spec(spec, FRAME_Y)
     assert any("turn about the extrusion axis" in e for e in errs)
     assert any("shift within the cross-section" in e for e in errs)
+
+
+def test_spring_spec():
+    b = _bc("base", "spring", k_normal=2.0, k_tangential=0.5)
+    p = _props("PETG", [b, _bc("top", "force")], units="mm")
+    spec = core.build_spec(p)
+    assert spec["bcs"][0] == {"group": "base", "type": "spring", "k_normal": 2.0,
+                              "k_tangential": 0.5}
+    assert spec["api_version"] == 2 and core.validate_spec(spec, ["base", "top"]) == []
+    assert core.checklist(p, True) == []                      # a spring is a support
+    assert any("too old" in x for x in core.checklist(p, True, caps=fxclient.capabilities_for(1)))
+    assert core.bc_label(b) == "k 2 / 0.5 N/mm³"
+    _server_check(spec)

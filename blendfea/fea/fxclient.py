@@ -43,7 +43,8 @@ def capabilities_for(api_version: int) -> list:
     """Capabilities of a server that does not list them (API v1)."""
     caps = ["static", "hyperelastic", "large_deflection", "planar", "contact", "torque",
             "reactions"]
-    return caps + (["rigid", "reaction_moments", "contact_moments"] if api_version >= 2 else [])
+    return caps + (["rigid", "spring", "reaction_moments", "contact_moments"]
+                   if api_version >= 2 else [])
 
 
 class FxError(RuntimeError):
