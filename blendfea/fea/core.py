@@ -183,7 +183,60 @@ def rigid_value(bc) -> dict:
             "rotation": (float(bc.rigid_angle) * a).tolist()}
 
 
+SCHEDULED_TYPES = ("displacement", "force", "pressure", "contact", "torque", "rigid")
+
+
+def parse_schedule(text: str) -> list[list[float]]:
+    """'0 0; 0.3 1; 1 1' -> [[0, 0], [0.3, 1], [1, 1]]; ValueError with a reason."""
+    pts = []
+    for part in text.replace(",", " ").split(";"):
+        if not part.strip():
+            continue
+        f = part.split()
+        if len(f) != 2:
+            raise ValueError(f"'{part.strip()}' is not an 's a' pair")
+        pts.append([float(f[0]), float(f[1])])
+    if not pts:
+        raise ValueError("no points")
+    s_ = [q[0] for q in pts]
+    if any(not 0.0 <= x <= 1.0 for x in s_):
+        raise ValueError("s must lie within 0 .. 1")
+    if any(b <= a for a, b in zip(s_, s_[1:])):
+        raise ValueError("s must increase from point to point")
+    if any(abs(q[1]) > 10 for q in pts):
+        raise ValueError("amplitudes must lie within -10 .. 10")
+    return pts
+
+
+def schedule_value(bc) -> list[list[float]] | None:
+    """Spec 'schedule' of a BC, or None (follows the global load path)."""
+    m = getattr(bc, "schedule_mode", "PATH")
+    if bc.type not in SCHEDULED_TYPES or m == "PATH":
+        return None
+    t = round(float(bc.schedule_at), 4)
+    return {"RAMP": [[0.0, 0.0], [1.0, 1.0]],
+            "HOLD": [[0.0, 0.0], [t, 1.0], [1.0, 1.0]],
+            "LATE": [[0.0, 0.0], [t, 0.0], [1.0, 1.0]],
+            "OUT_BACK": [[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]}.get(m) or parse_schedule(
+        bc.schedule_custom)
+
+
+def schedule_label(bc) -> str:
+    m = getattr(bc, "schedule_mode", "PATH")
+    if bc.type not in SCHEDULED_TYPES or m == "PATH":
+        return ""
+    pct = f"{bc.schedule_at * 100:.0f}%"
+    return {"RAMP": "ramp", "HOLD": f"hold after {pct}", "LATE": f"from {pct}",
+            "OUT_BACK": "out & back", "CUSTOM": "custom"}[m]
+
+
 def bc_label(bc) -> str:
+    out = _bc_label(bc)
+    sl = schedule_label(bc)
+    return f"{out} · {sl}" if sl else out
+
+
+def _bc_label(bc) -> str:
     if bc.type == "spring":
         return f"k {bc.k_normal:g} / {bc.k_tangential:g} N/mm³"
     if bc.type == "rigid":
@@ -238,6 +291,12 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
         elif bc.type == "contact":
             bcs.append({"group": bc.group, "type": "contact",
                         "obstacle": obstacle_value(bc, p.units)})
+        try:
+            sch = schedule_value(bc)
+        except ValueError:
+            sch = None          # the checklist reports it
+        if sch is not None:
+            bcs[-1]["schedule"] = sch
     overrides = {}
     if abs(p.stiffness_scale - 1.0) > 1e-9:
         overrides["stiffness_scale"] = float(p.stiffness_scale)
@@ -247,8 +306,9 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
     if fat > 0 and (analysis or p.analysis) == "large_deflection":
         overrides["fatigue_strain"] = fat / 100.0
     spec = {
-        # v1 unless a v2 feature is used, so older servers still take ordinary jobs
-        "api_version": 2 if any(b["type"] in ("rigid", "spring") for b in bcs) else 1,
+        # the lowest version the job needs, so older servers still take ordinary jobs
+        "api_version": (3 if any("schedule" in b for b in bcs) else
+                        2 if any(b["type"] in ("rigid", "spring") for b in bcs) else 1),
         "name": p.job_name or "blender job",
         "units": p.units,
         "analysis": analysis or p.analysis,
@@ -327,6 +387,17 @@ def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
     for t, name in (("rigid", "Rigid motion"), ("spring", "Elastic support")):
         if caps is not None and t not in caps and any(b.type == t for b in active):
             probs.append(f"This server is too old for {name} (needs API v2): update it")
+    sched = [b for b in active if b.type in SCHEDULED_TYPES
+             and getattr(b, "schedule_mode", "PATH") != "PATH"]
+    if sched and caps is not None and "schedule" not in caps:
+        probs.append("This server is too old for load schedules (needs API v3): update it, "
+                     "or set the schedules back to 'Follow load path'")
+    for b in sched:
+        if b.schedule_mode == "CUSTOM":
+            try:
+                parse_schedule(b.schedule_custom)
+            except ValueError as e:
+                probs.append(f"Schedule of '{b.group}': {e}")
     if matlib.missing(p.material):
         probs.append(f"Material '{p.material}' is not on this server: pick another one")
     nonlinear = analysis in NONLINEAR

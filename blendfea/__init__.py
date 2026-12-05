@@ -13,7 +13,7 @@ except ModuleNotFoundError:   # bpy-free parts are imported by the unit tests
     _BPY_AVAILABLE = False
 
 # FeniCSx-server API versions this release was tested against (see scripts/sync_fxclient.py)
-SUPPORTED_SERVER_API = (1, 2)
+SUPPORTED_SERVER_API = (1, 2, 3)
 
 if _BPY_AVAILABLE:
     from . import compat, fea, mesh

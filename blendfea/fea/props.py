@@ -150,6 +150,17 @@ def _deform_changed(self, context):
     deform_scale_changed(self, context)
 
 
+SCHEDULE_ITEMS = [
+    ("PATH", "Follow load path", "Ramped with every other load (the global Load path)"),
+    ("RAMP", "Ramp", "0 to 100 % over the whole solve, even when the load path goes out and back"),
+    ("HOLD", "Ramp, then hold", "A preload: 0 to 100 % until 'Until', then held"),
+    ("LATE", "Start after", "Waits at 0 until 'Until', then 0 to 100 % (the stroke after a "
+                            "preload)"),
+    ("OUT_BACK", "Out and back", "0 to 100 % at mid-solve, back to 0 at the end"),
+    ("CUSTOM", "Custom", "Your own s a points"),
+]
+
+
 class BlendFEAMshGroup(bpy.types.PropertyGroup):
     """A surface physical group found in the .msh (name is inherited)."""
     dim: IntProperty(default=2)
@@ -190,6 +201,15 @@ class BlendFEABC(bpy.types.PropertyGroup):
                                soft_max=360.0, precision=2)
     rigid_trans: FloatVectorProperty(name="Shift [mm]", size=3, default=(0.0, 0.0, 0.0),
                                      subtype="XYZ", precision=4)
+    schedule_mode: EnumProperty(name="Schedule", default="PATH", items=SCHEDULE_ITEMS,
+                                description="How this BC is applied over the solve")
+    schedule_at: FloatProperty(name="Until", default=0.3, min=0.01, max=0.99, subtype="FACTOR",
+                               description="Share of the solve at which the preload is "
+                                           "complete (hold) or the ramp starts (start after)")
+    schedule_custom: StringProperty(
+        name="Points", default="0 0; 0.3 1; 1 1",
+        description="s a pairs separated by ';': s = share of the solve (0..1), a = factor "
+                    "on the value. Linear in between, held flat outside")
     disp: FloatVectorProperty(name="Displacement [mm]", size=3, default=(0.0, 0.0, 0.0),
                               subtype="XYZ", precision=4)
     disp_mask: BoolVectorProperty(name="Constrain", size=3, default=(False, False, True),

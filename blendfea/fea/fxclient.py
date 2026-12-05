@@ -34,7 +34,7 @@ import uuid
 import zipfile
 
 __version__ = "0.3.0"
-API_VERSION = 2          # newest fxserver.API_VERSION this client speaks (v1 still works)
+API_VERSION = 3          # newest fxserver.API_VERSION this client speaks (v1, v2 still work)
 USER_AGENT = f"fxclient/{__version__}"   # urllib's default UA is blocked by some proxies
 DEFAULT_SERVER = "https://fea.roboticos.co"
 

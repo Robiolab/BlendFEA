@@ -375,10 +375,33 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                 box.prop(bc, "ob_motion")
                 _wrap(box, "Rigid, frictionless. It moves from its start position by this amount "
                            "over the load steps. Lengths in mm.", icon="INFO")
+            if bc.type in core.SCHEDULED_TYPES:
+                _draw_schedule(box, p, bc)
         row = L.row(align=True)
         row.prop(p, "gravity")
         if p.gravity:
             row.prop(p, "gravity_vec", text="")
+
+
+def _draw_schedule(box, p, bc):
+    sub = box.box()
+    sub.prop(bc, "schedule_mode")
+    m = bc.schedule_mode
+    if m in ("HOLD", "LATE"):
+        sub.prop(bc, "schedule_at", slider=True)
+    elif m == "CUSTOM":
+        sub.prop(bc, "schedule_custom")
+    if m == "PATH":
+        return
+    try:
+        pts = core.schedule_value(bc)
+        _wrap(sub, "Factor along the solve: " + " → ".join(
+            f"{a * 100:g}% at {s * 100:g}%" for s, a in pts), icon="INFO")
+    except ValueError as e:
+        _wrap(sub, f"Schedule: {e}", icon="ERROR", alert=True)
+    if core.solve_analysis(p) == "static":
+        _wrap(sub, "A linear solve only uses the end value; turn on Large deflection to "
+                   "follow the schedule", icon="ERROR")
 
 
 class BLENDFEA_PT_run(_Base, bpy.types.Panel):
