@@ -87,8 +87,32 @@ Open points:
   estimate. The curve is asymmetric: it stiffens when wound one way and softens the other.
   Peak strain at the slot ends: 7.1 % at +65 deg. The slots nearly close (0.06 mm).
 - [x] **Elastic support** `"spring"` (k_normal, k_tangential per area), all analyses.
-- [ ] **Load schedule per BC** (`"schedule": [[s, amplitude], ...]`), held during an
-  out-and-back path. Client presets.
+- Done and pushed to main:
+  - step 1, reactions: server 1ecfa58, BlendFEA f7ed11d;
+  - step 2, rigid motion + API v2 with `capabilities`: server bce9118, BlendFEA fa90dc5;
+  - step 3, elastic support: server b83928f, BlendFEA c295df0.
+
+### Step 4: schedules (next)
+- Design (agreed with the crab-claw session):
+  - An optional `"schedule": [[s, a], ...]` per BC. `s` is the normalised path parameter
+    along `load_path`, in [0, 1]; `a` is the amplitude.
+  - The schedule breakpoints become step corners, like path corners.
+  - Linear static uses a(1).
+  - BCs without a schedule follow the global load path, as today.
+  - Server: replace the single `lam` with a per-BC amplitude Constant. Affects ext terms,
+    disp_consts, obstacles, rigid groups, `forces()` F_ext, and the drive's stroke.
+- Required tests:
+  - preload, then hold, then stroke, in one run (e.g. a rigid rotation 0 -> 20 deg over
+    s in [0, 0.3], held, then a second BC strokes);
+  - out-and-back with `load_path` [1, 0]: a "preload then hold" BC keeps holding on the
+    return. Its amplitude depends on s, not on the global load factor;
+  - the history follows the amplitudes at the breakpoints.
+- Client: a simple schedule editor with the presets ramp, hold after ramp, out and back,
+  and a custom list.
+- Coordination: session "crab-claw-26" (cross-session bridge "BlendFEA session
+  orchestration") reviews each step. A new session should send it a short status when it
+  starts. My user's rule: commit and push straight to main, no branch, and no redeploy
+  of fea.roboticos.co.
 - Later (design only):
   - rigid groups with free or loaded DOFs (hinge, remote force, follower moment) via
     dolfinx_mpc or Lagrange multipliers;
