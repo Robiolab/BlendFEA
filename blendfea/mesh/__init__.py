@@ -24,6 +24,7 @@ if _BPY_AVAILABLE:
         BLENDFEA_OT_EditFaces,
         BLENDFEA_OT_ExportJSON,
         BLENDFEA_OT_GenerateMesh,
+        BLENDFEA_OT_CheckPlanar,
         BLENDFEA_OT_OpenMeshLog,
         BLENDFEA_OT_OpenMeshFolder,
     )
@@ -42,6 +43,7 @@ if _BPY_AVAILABLE:
         BLENDFEA_OT_EditFaces,
         BLENDFEA_OT_ExportJSON,
         BLENDFEA_OT_GenerateMesh,
+        BLENDFEA_OT_CheckPlanar,
         BLENDFEA_OT_OpenMeshLog,
         BLENDFEA_OT_OpenMeshFolder,
         BLENDFEA_UL_GroupList,

@@ -957,6 +957,116 @@ def _export_native_object_stl(obj):
 
 
 # ---------------------------------------------------------------------------
+# 2D (planar) part check, shown in the panel before meshing
+# ---------------------------------------------------------------------------
+
+def planar_payload(obj, scene, props):
+    """The triangulated part in world coordinates, the triangles of each group and the
+    chosen extrusion axis: the input of `matching_library planar`."""
+    mesh = obj.data
+    mesh.calc_loop_triangles()
+    mw = obj.matrix_world
+    verts = [list(mw @ v.co) for v in mesh.vertices]
+    tris = [list(t.vertices) for t in mesh.loop_triangles]
+    tri_poly = [t.polygon_index for t in mesh.loop_triangles]
+    members = _group_members(obj, scene.fembc_groups)
+    groups = {}
+    for g, polys in zip(scene.fembc_groups, members):
+        if polys:
+            groups[g.name] = [k for k, pi in enumerate(tri_poly) if pi in polys]
+    axis = {"X": [1, 0, 0], "Y": [0, 1, 0], "Z": [0, 0, 1]}.get(props.planar_axis)
+    if props.planar_axis == "LOCAL_Z":
+        axis = list(mw.to_3x3() @ mathutils.Vector((0, 0, 1)))
+    return {"vertices": verts, "triangles": tris, "groups": groups, "axis": axis,
+            "mesh_size": props.planar_mesh_size or None}
+
+
+def _planar_module():
+    """lib/matching_library/planar.py loaded on its own (numpy only; gmsh is imported
+    only when it meshes), so the check runs inside Blender."""
+    import importlib.util
+    path = os.path.join(lib_dir(), "matching_library", "planar.py")
+    spec = importlib.util.spec_from_file_location("blendfea_planar_check", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _axis_name(a):
+    for i, n in enumerate("XYZ"):
+        if abs(abs(a[i]) - 1.0) < 1e-6:
+            return n
+    return "(" + ", ".join(f"{c:.2f}" for c in a) + ")"
+
+
+def planar_preview(context):
+    """Run the mesher's extrusion check on the active object and store the outcome in
+    scene.fembc_main.planar_check (JSON): axis, thickness, and groups that sit only on
+    the flat top/bottom faces, which 2D ignores."""
+    import numpy as np
+    props = context.scene.fembc_main
+    obj = context.active_object
+    if obj is None or obj.type != 'MESH' or "fea_job" in obj:
+        props.planar_check = ""
+        return
+    out = {"obj": obj.name, "n": len(obj.data.vertices) + len(obj.data.polygons)}
+    try:
+        pl = _planar_module()
+        data = planar_payload(obj, context.scene, props)
+        V = np.asarray(data["vertices"], float)
+        T = np.asarray(data["triangles"], np.int64)
+        if len(T) == 0:
+            raise pl.PlanarError("the part has no faces")
+        V, T = pl._merge(V, T, 1e-7 * (float(np.ptp(V, axis=0).max()) or 1.0))
+        ex = pl.find_extrusion(V, T, data["axis"])
+        side = set(ex["side"].tolist())
+        P2 = np.stack([V @ ex["e1"], V @ ex["e2"]], axis=1)
+        out.update(axis=_axis_name(ex["axis"]), thickness=float(ex["thickness"]),
+                   size=float(np.ptp(P2, axis=0).max()), error="",
+                   cap_only=[n for n, ts in data["groups"].items()
+                             if ts and not any(int(t) in side for t in ts)],
+                   partly=[n for n, ts in data["groups"].items()
+                           if any(int(t) in side for t in ts)
+                           and not all(int(t) in side for t in ts)])
+    except Exception as exc:   # PlanarError, or a part the check can't read
+        out["error"] = str(exc)
+    props.planar_check = json.dumps(out)
+
+
+def planar_check_result(context):
+    """The stored 2D check if it still belongs to the active object, else None."""
+    props = context.scene.fembc_main
+    obj = context.active_object
+    if not props.planar_check or obj is None or obj.type != 'MESH':
+        return None
+    try:
+        r = json.loads(props.planar_check)
+    except ValueError:
+        return None
+    if r.get("obj") != obj.name or r.get("n") != len(obj.data.vertices) + len(obj.data.polygons):
+        return None
+    return r
+
+
+class BLENDFEA_OT_CheckPlanar(bpy.types.Operator):
+    bl_idname = "blendfea.check_planar"
+    bl_label = "Check 2D"
+    bl_description = ("Check that the part is a straight extrusion, show its axis and "
+                      "thickness, and flag groups that are only on the flat top/bottom faces")
+
+    @classmethod
+    def poll(cls, context):
+        o = context.active_object
+        return o is not None and o.type == 'MESH'
+
+    def execute(self, context):
+        if context.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        planar_preview(context)
+        return {'FINISHED'}
+
+
+# ---------------------------------------------------------------------------
 # Generate Mesh operator
 # ---------------------------------------------------------------------------
 
@@ -1128,25 +1238,11 @@ class BLENDFEA_OT_GenerateMesh(bpy.types.Operator):
         """2D: send the triangulated part (world coordinates) and the triangles of each
         group to `matching_library planar`; it finds the cross-section and meshes it."""
         global _mesh_proc, _mesh_output_path, _mesh_log_fh, _mesh_scene, _mesh_expected, _mesh_t0
-        mesh = obj.data
-        mesh.calc_loop_triangles()
-        mw = obj.matrix_world
-        verts = [list(mw @ v.co) for v in mesh.vertices]
-        tris = [list(t.vertices) for t in mesh.loop_triangles]
-        tri_poly = [t.polygon_index for t in mesh.loop_triangles]
-        members = _group_members(obj, scene.fembc_groups)
-        groups = {}
-        for g, polys in zip(scene.fembc_groups, members):
-            if polys:
-                groups[g.name] = [k for k, pi in enumerate(tri_poly) if pi in polys]
+        data = planar_payload(obj, scene, props)
+        groups = data["groups"]
         if not groups:
             self.report({'ERROR'}, "No faces assigned to any group on the active object.")
             return {'CANCELLED'}
-        axis = {"X": [1, 0, 0], "Y": [0, 1, 0], "Z": [0, 0, 1]}.get(props.planar_axis)
-        if props.planar_axis == "LOCAL_Z":
-            axis = list(mw.to_3x3() @ mathutils.Vector((0, 0, 1)))
-        data = {"vertices": verts, "triangles": tris, "groups": groups, "axis": axis,
-                "mesh_size": props.planar_mesh_size or None}
         safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in obj.name)
         out_dir = output_dir()
         output_msh = os.path.join(out_dir, f"{safe}_2d.msh")

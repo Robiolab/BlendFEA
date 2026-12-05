@@ -2,7 +2,6 @@
 
 import json
 import os
-import textwrap
 
 import bpy
 
@@ -11,6 +10,7 @@ from . import materials as matlib
 from ..mesh import operators as mesh_ops
 from .. import compat
 from .props import BC_TYPES
+from ..uitext import wrap as _wrap
 
 BC_ICON = {t[0]: t[3] for t in BC_TYPES}
 STATE_ICON = {"done": "CHECKMARK", "failed": "ERROR", "error": "ERROR", "cancelled": "CANCEL",
@@ -24,12 +24,35 @@ _SW = "STRIP_COLOR_" if "STRIP_COLOR_01" in _ICONS else "SEQUENCE_COLOR_"
 RED, ORANGE, YELLOW, GREEN, BLUE, GREY = (_SW + n for n in ("01", "02", "03", "04", "05", "09"))
 
 
-def _wrap(layout, text, width=44, icon="NONE", alert=False):
-    col = layout.column(align=True)
-    col.alert = alert
-    for i, line in enumerate(textwrap.wrap(text, width) or [""]):
-        col.label(text=line, icon=icon if i == 0 else ("BLANK1" if icon != "NONE" else "NONE"))
-    return col
+def _step_icon(done):
+    return "CHECKMARK" if done else "RADIOBUT_OFF"
+
+
+_HAS_PLACEHOLDER = "placeholder" in bpy.types.UILayout.bl_rna.functions["prop"].parameters
+
+
+def _planar_problems(p):
+    """2D-only problems, found the way Solve finds them: ({index in p.bcs: [messages]},
+    [messages not tied to one support/load]). Empty for a 3D mesh."""
+    import copy
+    info = core.planar_info(bpy.path.abspath(p.msh_path))
+    if info is None:
+        return {}, []
+    try:
+        spec = core.build_spec(p, {}, core.solve_analysis(p))
+    except Exception:          # an incomplete setup: the checklist reports that
+        return {}, []
+    # build_spec writes one entry per enabled support/load that has a group, in order
+    idx = [i for i, b in enumerate(p.bcs) if b.enabled and b.group]
+    per_bc = {}
+    for i, b in zip(idx, spec["bcs"]):
+        one = {**spec, "bcs": [copy.deepcopy(b)], "acceleration_g": None}
+        msgs = [e.split(": ", 1)[1] if e.startswith("'") else e
+                for e in core.planar_spec(one, info, p.planar_mode)]
+        if msgs:
+            per_bc[i] = msgs
+    rest = core.planar_spec({**spec, "bcs": []}, info, p.planar_mode)
+    return per_bc, rest
 
 
 def _fmt_size(b):
@@ -107,7 +130,7 @@ class _Base:
 
 
 class BLENDFEA_PT_main(_Base, bpy.types.Panel):
-    bl_label = "FEniCSx Job"
+    bl_label = "FEA Job"
     bl_order = 10    # below "Mesh & Face Groups" (steps 1-3) in the same tab
 
     @classmethod
@@ -131,7 +154,7 @@ class BLENDFEA_PT_main(_Base, bpy.types.Panel):
             elif p.msh_path:
                 row.label(text=os.path.basename(path), icon="MESH_DATA")
             else:
-                row.label(text="Waiting for 'Generate Mesh' (step 3)", icon="TIME")
+                row.label(text="Waiting for the step 3 mesh", icon="TIME")
             row.operator("blendfea.scan_groups", text="", icon="FILE_REFRESH")
             if "failed" in mesh_status:
                 _wrap(col, "Step 3: " + mesh_status, icon="ERROR", alert=True)
@@ -142,7 +165,10 @@ class BLENDFEA_PT_main(_Base, bpy.types.Panel):
         if p.msh_path and not os.path.isfile(path):
             col.label(text="Mesh file not found", icon="ERROR")
 
-        L.prop(p, "job_name", text="Name")
+        if _HAS_PLACEHOLDER:
+            L.prop(p, "job_name", text="Name", placeholder="e.g. spring 65 deg PETG")
+        else:
+            L.prop(p, "job_name", text="Name")
         row = L.row(align=True)
         row.prop(p, "units", text="Units")
         b, mass = part_size_mm(p)
@@ -156,6 +182,17 @@ class BLENDFEA_PT_main(_Base, bpy.types.Panel):
     def _connection(L):
         c = ops._conn
         st = c["state"]
+        if not bpy.app.online_access:
+            box = L.box()
+            box.alert = True
+            box.label(text="Online access is off", icon="ERROR")
+            sub = box.column()
+            sub.alert = False
+            _wrap(sub, "BlendFEA needs it to reach the solver server: Preferences > System > "
+                       "Network > Allow Online Access")
+            box.operator("screen.userpref_show", text="Open Preferences",
+                         icon="PREFERENCES").section = "SYSTEM"
+            return
         if st == "ok":
             return       # shown compactly in the Run panel
         box = L.box()
@@ -175,8 +212,12 @@ class BLENDFEA_PT_main(_Base, bpy.types.Panel):
 
 
 class BLENDFEA_PT_material(_Base, bpy.types.Panel):
-    bl_label = "Material"
+    bl_label = "4. Material"
     bl_parent_id = "BLENDFEA_PT_main"
+
+    def draw_header(self, context):
+        p = context.scene.fx_cae
+        self.layout.label(icon=_step_icon(bool(p.material) and not matlib.missing(p.material)))
 
     def draw(self, context):
         p = context.scene.fx_cae
@@ -187,58 +228,21 @@ class BLENDFEA_PT_material(_Base, bpy.types.Panel):
             _wrap(L, f"'{p.material}' is not in this server's material list", icon="ERROR",
                   alert=True)
         elif m:
-            L.label(text=self._summary(m), icon="INFO")
+            _wrap(L, self._summary(m), icon="INFO")
         if matlib.source() != "server":
-            L.label(text="Material list from " + ("the last server" if matlib.source() == "cache"
-                                                  else "this add-on version") + " (offline)",
-                    icon="BLANK1")
-        hyper = matlib.is_hyper(p.material)
-        pinfo = core.planar_info(bpy.path.abspath(p.msh_path))
-        if pinfo is not None:
-            box2 = L.box()
-            box2.label(text=f"2D mesh: cross-section, thickness {pinfo['thickness']:.4g}",
-                       icon="MESH_PLANE")
-            box2.prop(p, "planar_mode", text="")
-            _wrap(box2, "Loads must lie in the cross-section; torques and rotations turn "
-                        "about the extrusion axis", icon="INFO")
-        if hyper:
-            _wrap(L, "Elastomer: Solve runs a large-deformation hyperelastic analysis. "
-                     "The check compares peak strain with the elongation at break.", icon="INFO")
-            col = L.column(align=True)
-            col.prop(p, "hyper_model", text="Model")
-            col.prop(p, "hyper_formulation", text="")
-            col.prop(p, "load_steps")
-            col.prop(p, "load_path", text="")
-        else:
-            L.prop(p, "large_deflection")
-            if p.large_deflection:
-                _wrap(L, "Nonlinear solve for flexures and snap-fits. To see a snap-through, "
-                         "push with a Displacement (not a Force); the report shows the "
-                         "force-stroke curve.", icon="INFO")
-                col = L.column(align=True)
-                col.prop(p, "load_steps")
-                col.prop(p, "load_path", text="")
-                row = L.row(align=True)
-                row.label(text="Flexed:")
-                row.prop(p, "duty", expand=True)
-                if p.duty == "CYCLIC":
-                    fs = (m or {}).get("fatigue_strain")
-                    L.prop(p, "fatigue_strain_pct",
-                           text=f"Allowed strain % (0 = {fs * 100:.2g})" if fs
-                           else "Allowed strain %")
-                    if not fs and p.fatigue_strain_pct <= 0:
-                        _wrap(L, "This material has no repeated-flexing limit: enter one",
-                              icon="ERROR", alert=True)
+            _wrap(L, "Material list from " + ("the last server" if matlib.source() == "cache"
+                                              else "this add-on version") + " (offline)",
+                  icon="BLANK1", active=False)
         if matlib.is_fdm(p.material):
             L.label(text="Layers stack along (print direction):")
             row = L.row()
             row.prop(p, "build_axis", expand=True)
             if p.build_axis == "CUSTOM":
                 L.prop(p, "build_custom", text="")
+        hyper = matlib.is_hyper(p.material)
         col = L.column(align=True)
         col.prop(p, "stiffness_scale", text="Stiffness x")
         col.prop(p, "strength_scale", text="Elongation x" if hyper else "Strength x")
-        col.prop(p, "target_sf", text="Target SF (0 = default)")
 
     @staticmethod
     def _summary(m):
@@ -258,9 +262,73 @@ class BLENDFEA_PT_material(_Base, bpy.types.Panel):
             return m.get("description", "")
 
 
-class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
-    bl_label = "Supports & Loads"
+class BLENDFEA_PT_analysis(_Base, bpy.types.Panel):
+    bl_label = "5. Analysis"
     bl_parent_id = "BLENDFEA_PT_main"
+
+    def draw_header(self, context):
+        self.layout.label(icon=_step_icon(True))
+
+    def draw(self, context):
+        p = context.scene.fx_cae
+        L = self.layout
+        m = matlib.get(p.material)
+        hyper = matlib.is_hyper(p.material)
+        pinfo = core.planar_info(bpy.path.abspath(p.msh_path))
+        if pinfo is not None:
+            box2 = L.box()
+            box2.label(text=f"2D mesh, {pinfo['thickness']:.4g} thick", icon="MESH_GRID")
+            box2.prop(p, "planar_mode", text="")
+            _wrap(box2, "Loads lie in the cross-section; torques and rotations turn about "
+                        "the extrusion axis", icon="INFO", active=False)
+        if hyper:
+            _wrap(L, "Elastomer: Solve runs a large-deformation hyperelastic analysis. "
+                     "The check compares peak strain with the elongation at break.", icon="INFO")
+            col = L.column(align=True)
+            col.prop(p, "hyper_model", text="Model")
+            col.prop(p, "hyper_formulation", text="")
+            col.prop(p, "load_steps")
+            col.prop(p, "load_path", text="")
+        else:
+            L.prop(p, "large_deflection")
+            if p.large_deflection:
+                _wrap(L, "Nonlinear solve for flexures and snap-fits. To see a snap-through, "
+                         "push with a Displacement (not a Force); the report shows the "
+                         "force-stroke curve.", icon="INFO", active=False)
+                col = L.column(align=True)
+                col.prop(p, "load_steps")
+                col.prop(p, "load_path", text="")
+                row = L.row(align=True)
+                row.label(text="Flexed:")
+                row.prop(p, "duty", expand=True)
+                if p.duty == "CYCLIC":
+                    fs = (m or {}).get("fatigue_strain")
+                    L.prop(p, "fatigue_strain_pct",
+                           text=f"Allowed strain % (0 = {fs * 100:.2g})" if fs
+                           else "Allowed strain %")
+                    if not fs and p.fatigue_strain_pct <= 0:
+                        _wrap(L, "This material has no repeated-flexing limit: enter one",
+                              icon="ERROR", alert=True)
+        L.prop(p, "target_sf", text="Target SF (0 = default)")
+
+
+class BLENDFEA_MT_bc_add(bpy.types.Menu):
+    bl_idname = "BLENDFEA_MT_bc_add"
+    bl_label = "Add support or load"
+
+    def draw(self, context):
+        L = self.layout
+        for t, name, _desc, icon, _ in BC_TYPES:
+            L.operator("blendfea.bc_add", text=name, icon=icon).type = t
+
+
+class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
+    bl_label = "6. Supports & Loads"
+    bl_parent_id = "BLENDFEA_PT_main"
+
+    def draw_header(self, context):
+        self.layout.label(icon=_step_icon(any(b.enabled and b.group
+                                              for b in context.scene.fx_cae.bcs)))
 
     def draw(self, context):
         p = context.scene.fx_cae
@@ -294,10 +362,11 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
         row = L.row()
         row.template_list("BLENDFEA_UL_bcs", "", p, "bcs", p, "bcs_index", rows=3)
         col = row.column(align=True)
-        for t, _, _, icon, _ in BC_TYPES:
-            col.operator("blendfea.bc_add", text="", icon=icon).type = t
-        col.separator()
+        col.menu("BLENDFEA_MT_bc_add", text="", icon="ADD")
         col.operator("blendfea.bc_remove", text="", icon="REMOVE")
+        if not p.bcs:
+            _wrap(L, "Click an icon next to a group, or + for every kind (rigid motion, "
+                     "torque, elastic support ...)", icon="INFO", active=False)
 
         if p.bcs and 0 <= p.bcs_index < len(p.bcs):
             bc = p.bcs[p.bcs_index]
@@ -307,6 +376,8 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
             else:
                 box.prop(bc, "group")
             box.prop(bc, "type", text="")
+            for msg in _planar_problems(p)[0].get(p.bcs_index, []):
+                _wrap(box, msg[0].upper() + msg[1:], icon="ERROR", alert=True)
             if bc.type == "force":
                 box.prop(bc, "force_dir")
                 if bc.force_dir == "CUSTOM":
@@ -322,15 +393,16 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                     box.prop(bc, "torque_mag")
                 _wrap(box, "Turns the group about its centroid (right-hand rule), no net force. "
                            "1 N m = 1000 N mm. In a large-deflection solve it gives a "
-                           "moment-rotation curve", icon="INFO")
-                _wrap(box, "A torque keeps its direction: beyond ~10 deg of turning use Rigid "
-                           "motion (prescribe the angle, read the moment)", icon="ERROR")
+                           "moment-rotation curve", icon="INFO", active=False)
+                _wrap(box, "It keeps its direction as the part turns: past about 10 deg, use "
+                           "Rigid motion (set the angle, read the moment)", icon="INFO",
+                      active=False)
             elif bc.type == "spring":
                 box.prop(bc, "k_normal")
                 box.prop(bc, "k_tangential")
                 _wrap(box, "Springs spread over the faces, per mm² of face and mm of motion. "
                            "A pad of modulus E and thickness h: k = E / h. The result lists "
-                           "the force the springs carry", icon="INFO")
+                           "the force the springs carry", icon="INFO", active=False)
             elif bc.type == "rigid":
                 row = box.row(align=True)
                 row.prop(bc, "rigid_point_mode", expand=True)
@@ -343,7 +415,8 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                 box.prop(bc, "rigid_trans")
                 _wrap(box, "The faces move as one rigid body, reached at the full load. The "
                            "result lists the moment and force it takes; with Large deflection "
-                           "it gives a moment-angle curve (exact for any angle)", icon="INFO")
+                           "it gives a moment-angle curve (exact for any angle)", icon="INFO",
+                      active=False)
                 if core.solve_analysis(p) == "static" and abs(bc.rigid_angle) > 10:
                     _wrap(box, "Over 10 deg: turn on Large deflection (a linear solve uses the "
                                "small-angle motion)", icon="ERROR", alert=True)
@@ -367,7 +440,7 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                         box.prop(bc, "ob_normal",
                                  text="Normal (toward part)" if bc.ob_kind == "plane" else "Axis")
                 else:
-                    box.label(text="Position from the object, " + (
+                    _wrap(box, "Position from the object, " + (
                         "local Z = normal toward the part" if bc.ob_kind == "plane" else
                         "local Z = axis" if bc.ob_kind == "cylinder" else "centre"), icon="INFO")
                 if bc.ob_kind != "plane":
@@ -385,7 +458,9 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
 
 def _draw_schedule(box, p, bc):
     sub = box.box()
-    sub.prop(bc, "schedule_mode")
+    row = sub.split(factor=0.38, align=True)
+    row.label(text="Schedule")
+    row.prop(bc, "schedule_mode", text="")
     m = bc.schedule_mode
     if m in ("HOLD", "LATE"):
         sub.prop(bc, "schedule_at", slider=True)
@@ -396,7 +471,7 @@ def _draw_schedule(box, p, bc):
     try:
         pts = core.schedule_value(bc)
         _wrap(sub, "Factor along the solve: " + " → ".join(
-            f"{a * 100:g}% at {s * 100:g}%" for s, a in pts), icon="INFO")
+            f"{a * 100:g}% at {s * 100:g}%" for s, a in pts), icon="INFO", indent=3)
     except ValueError as e:
         _wrap(sub, f"Schedule: {e}", icon="ERROR", alert=True)
     if core.solve_analysis(p) == "static":
@@ -405,22 +480,29 @@ def _draw_schedule(box, p, bc):
 
 
 class BLENDFEA_PT_run(_Base, bpy.types.Panel):
-    bl_label = "Run"
+    bl_label = "7. Run"
     bl_parent_id = "BLENDFEA_PT_main"
+
+    def draw_header(self, context):
+        self.layout.label(icon=_step_icon(context.scene.fx_cae.job_state == "done"))
 
     def draw(self, context):
         p = context.scene.fx_cae
         L = self.layout
         probs = core.checklist(p, os.path.isfile(bpy.path.abspath(p.msh_path)),
                                core.solve_analysis(p), ops._conn.get("caps"))
+        per_bc, rest = _planar_problems(p)
+        for i, msgs in per_bc.items():
+            probs += [f"'{p.bcs[i].group}' ({p.bcs[i].type}): {m}" for m in msgs]
+        probs += rest
         if probs:
             box = L.box()
             for pr in probs:
                 _wrap(box, pr, icon="ERROR")
         _size_warning(L, p)
         if not bpy.app.online_access:
-            _wrap(L, "Turn on Preferences > System > Network > Allow Online Access",
-                  icon="ERROR", alert=True)
+            _wrap(L, "Online access is off (see the top of this panel)", icon="ERROR",
+                  alert=True)
 
         if ops._conn["state"] == "ok":
             host = ops._conn.get("server", "").split("://")[-1]
@@ -465,7 +547,7 @@ class BLENDFEA_PT_run(_Base, bpy.types.Panel):
 
 
 class BLENDFEA_PT_results(_Base, bpy.types.Panel):
-    bl_label = "Results"
+    bl_label = "8. Results"
     bl_parent_id = "BLENDFEA_PT_main"
 
     @classmethod
@@ -495,7 +577,7 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
         rx.update({f"{g} (springs)": v for g, v in (s.get("springs") or {}).items()})
         if rx:
             box = L.box()
-            box.label(text="Support reactions (on the part, world axes)", icon="PINNED")
+            _wrap(box, "Support reactions (on the part, world axes)", icon="PINNED")
             for g, txt in core.reaction_lines(rx):
                 col = box.column(align=True)
                 col.label(text=g, icon="DOT")
@@ -538,18 +620,25 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
                                f"{yl.split(' [')[0]} {core.value_at(yv, s_):.3g}"
                                f"  (load {core.value_at(c['load'], s_) * 100:.0f}%)",
                           icon="GRAPH")
+        box = L.box()
+        box.label(text="View", icon="HIDE_OFF")
+        col = box.column(align=True)
         if bpy.data.objects.get(p.source_object):
-            L.operator("blendfea.toggle_original", icon="HIDE_OFF")
+            col.operator("blendfea.toggle_original", icon="HIDE_OFF")
+        row = col.row(align=True)
+        row.operator("blendfea.open_report", text="Report", icon="TEXT")
+        row.operator("blendfea.open_paraview", text="ParaView", icon="VIEW3D")
 
-        row = L.row(align=True)
-        row.operator("blendfea.open_report", icon="TEXT")
-        row.operator("blendfea.open_paraview", icon="VIEW3D")
-        row.operator("blendfea.open_folder", text="", icon="FILE_FOLDER")
-        row = L.row(align=True)
-        row.operator("blendfea.download", icon="IMPORT")
-        row.operator("blendfea.import_results", icon="MESH_DATA")
-        L.operator("blendfea.keep", text="Kept on server" if p.job_keep else "Keep on server",
-                   icon="SOLO_ON" if p.job_keep else "SOLO_OFF", depress=p.job_keep)
+        box = L.box()
+        box.label(text="Files", icon="FILE_FOLDER")
+        col = box.column(align=True)
+        row = col.row(align=True)
+        row.operator("blendfea.open_folder", text="Open folder", icon="FILE_FOLDER")
+        row.operator("blendfea.download", text="Download again", icon="IMPORT")
+        row = col.row(align=True)
+        row.operator("blendfea.import_results", text="Re-import into scene", icon="MESH_DATA")
+        col.operator("blendfea.keep", text="Kept on server" if p.job_keep else "Keep on server",
+                     icon="SOLO_ON" if p.job_keep else "SOLO_OFF", depress=p.job_keep)
 
     def _legend(self, L, p, s):
         if p.last_analysis != "mesh_check":
@@ -608,7 +697,9 @@ class BLENDFEA_PT_jobs(_Base, bpy.types.Panel):
             op.job_id = j["id"]
 
 
-classes = (BLENDFEA_UL_bcs, BLENDFEA_PT_main, BLENDFEA_PT_material, BLENDFEA_PT_bcs, BLENDFEA_PT_run, BLENDFEA_PT_results, BLENDFEA_PT_jobs)
+classes = (BLENDFEA_UL_bcs, BLENDFEA_MT_bc_add, BLENDFEA_PT_main, BLENDFEA_PT_material,
+           BLENDFEA_PT_analysis, BLENDFEA_PT_bcs, BLENDFEA_PT_run, BLENDFEA_PT_results,
+           BLENDFEA_PT_jobs)
 
 
 def register():

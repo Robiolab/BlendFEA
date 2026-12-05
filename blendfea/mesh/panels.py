@@ -6,21 +6,12 @@ done/pending marker, so the next action is always visible. It lives in the "FEA"
 sidebar tab, above the FEniCSx add-on's panels when that is installed.
 """
 import os
-import textwrap
 
 import bpy  # type: ignore  # available inside Blender runtime
 
 from . import operators as ops
 from .. import compat
-
-
-def _wrap(layout, text, width=42, icon='NONE', alert=False, active=True):
-    col = layout.column(align=True)
-    col.alert = alert
-    col.active = active
-    for i, line in enumerate(textwrap.wrap(text, width) or [""]):
-        col.label(text=line, icon=icon if i == 0 else ('BLANK1' if icon != 'NONE' else 'NONE'))
-    return col
+from ..uitext import wrap as _wrap
 
 
 def _step(layout, number, title, done):
@@ -36,7 +27,9 @@ class BLENDFEA_UL_GroupList(bpy.types.UIList):
                   active_propname, index):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
-            row.prop(item, "color", text="", emboss=True)
+            sw = row.row(align=True)
+            sw.ui_units_x = 1.2          # a small swatch; the name gets the width
+            sw.prop(item, "color", text="", emboss=True)
             row.prop(item, "name", text="", emboss=False)
             n = ops.group_count(item)
             sub = row.row()
@@ -140,11 +133,7 @@ class BLENDFEA_PT_MainPanel(bpy.types.Panel):
         r = box.row()
         r.scale_y = 1.4
         r.operator("blendfea.generate_mesh", text="Generate Mesh", icon='MOD_SOLIDIFY')
-        r = box.row(align=True)
-        r.prop(props, "planar")
-        if props.planar:
-            r.prop(props, "planar_axis", text="")
-            box.prop(props, "planar_mesh_size")
+        _draw_planar(box, context, props)
         if running:
             box.label(text=f"Generating mesh ... {ops.mesh_elapsed():.0f} s", icon='TIME')
         else:
@@ -164,7 +153,7 @@ class BLENDFEA_PT_MainPanel(bpy.types.Panel):
             r.operator("blendfea.open_mesh_folder", text="", icon='FILE_FOLDER')
             r.operator("blendfea.open_mesh_log", text="", icon='TEXT')
         if have_msh and not running and hasattr(scene, "fx_cae"):
-            _wrap(box, "Next: supports & loads in the FEniCSx Job panel below",
+            _wrap(box, "Next: material, supports and loads in the panels below (4-8)",
                   icon='FORWARD', active=False)
 
         # --- More -----------------------------------------------------------
@@ -172,3 +161,47 @@ class BLENDFEA_PT_MainPanel(bpy.types.Panel):
                     icon='DISCLOSURE_TRI_DOWN' if props.show_more else 'DISCLOSURE_TRI_RIGHT')
         if props.show_more:
             layout.operator("blendfea.export_json", text="Export Groups to JSON", icon='EXPORT')
+
+
+def _draw_planar(box, context, props):
+    """2D option: axis, element size, the 2D model, and a live check of the part."""
+    r = box.row(align=True)
+    r.prop(props, "planar")
+    if not props.planar:
+        return
+    r.prop(props, "planar_axis", text="")
+    sub = box.column(align=True)
+    sub.prop(props, "planar_mesh_size")
+    fx = getattr(context.scene, "fx_cae", None)
+    if fx is not None:
+        sub.prop(fx, "planar_mode", text="")
+    _wrap(box, "Put supports and loads on the side faces (the outline: rims, bores, slot "
+               "ends). The flat top and bottom faces are ignored in 2D.", icon='INFO',
+          active=False)
+    chk = ops.planar_check_result(context)
+    row = box.row(align=True)
+    if chk is None:
+        row.label(text="Part not checked yet", icon='QUESTION')
+    elif chk.get("error"):
+        row.alert = True
+        row.label(text="Not a straight extrusion", icon='ERROR')
+    else:
+        row.label(text=f"Extruded along {chk['axis']}, {chk['thickness']:.4g} thick",
+                  icon='CHECKMARK')
+    row.operator("blendfea.check_planar", text="", icon='FILE_REFRESH')
+    if chk is None:
+        return
+    if chk.get("error"):
+        _wrap(box, chk["error"], alert=True)
+        return
+    for g in chk.get("cap_only", []):
+        _wrap(box, f"'{g}' is only on the flat top/bottom faces: move it to side faces",
+              icon='ERROR', alert=True)
+    for g in chk.get("partly", []):
+        _wrap(box, f"'{g}': its faces on the flat top/bottom are ignored", icon='INFO',
+              active=False)
+    t, size = chk.get("thickness", 0.0), chk.get("size", 0.0)
+    if size > 0 and t < 0.1 * size:
+        _wrap(box, f"Thin plate ({t:.3g} thick, {size:.3g} across): 2D can't show it "
+                   "buckling or twisting out of plane. If parts of it are compressed, "
+                   "check once in 3D.", icon='ERROR')

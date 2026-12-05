@@ -9,6 +9,15 @@ BlendFEAGroupItem is the data model for named face groups with a color property.
 import bpy  # type: ignore  # available inside Blender runtime
 
 
+def _planar_changed(self, context):
+    """Re-check the part as soon as 2D or its axis changes, so the panel shows the
+    extrusion axis, the thickness and misplaced groups before meshing."""
+    self.planar_check = ""
+    if self.planar:
+        from . import operators
+        operators.planar_preview(context)
+
+
 class BlendFEAMeshProps(bpy.types.PropertyGroup):
     last_error: bpy.props.StringProperty(
         name="Last Error",
@@ -32,11 +41,12 @@ class BlendFEAMeshProps(bpy.types.PropertyGroup):
         default="",
     )
     planar: bpy.props.BoolProperty(
-        name="2D (flat part)", default=False,
+        name="2D (flat part)", default=False, update=_planar_changed,
         description="Mesh the cross-section in 2D (about 10x faster). The part must be a "
-                    "straight extrusion; tag its side faces as usual")
+                    "straight extrusion (a plate you could laser-cut); supports and loads go "
+                    "on its side faces")
     planar_axis: bpy.props.EnumProperty(
-        name="Extrusion", default="AUTO",
+        name="Extrusion", default="AUTO", update=_planar_changed,
         items=[("AUTO", "Auto", "The direction of the largest flat faces"),
                ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
                ("LOCAL_Z", "Object Z", "The object's local Z axis")],
@@ -44,6 +54,9 @@ class BlendFEAMeshProps(bpy.types.PropertyGroup):
     planar_mesh_size: bpy.props.FloatProperty(
         name="Element size", default=0.0, min=0.0, precision=4,
         description="2D element size in scene units (0 = auto: a quarter of the thinnest wall)")
+    planar_check: bpy.props.StringProperty(
+        default="",
+        description="JSON result of the last 2D check of the part (axis, thickness, groups)")
     msh_output_path: bpy.props.StringProperty(
         name="MSH Output Path",
         description="Path of the most recently generated .msh file",

@@ -141,7 +141,9 @@ class BLENDFEA_OT_bc_add(bpy.types.Operator):
     def description(cls, context, props):
         what = {"fixed": "a fixed support", "displacement": "a displacement / roller support",
                 "force": "a force", "pressure": "a pressure",
-                "contact": "contact with a rigid obstacle", "torque": "a torque"}.get(props.type, props.type)
+                "contact": "contact with a rigid obstacle", "torque": "a torque",
+                "rigid": "a rigid motion (turn or shift the faces as one body)",
+                "spring": "an elastic support"}.get(props.type, props.type)
         return f"Add {what}" + (f" on '{props.group}'" if props.group else "")
 
     def execute(self, context):

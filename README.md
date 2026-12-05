@@ -5,13 +5,21 @@ A Blender extension that takes a part from CAD to FEA results in one sidebar tab
 
 1. **Part**: import a STEP (whole CAD faces) or STL/OBJ, or use any mesh object
 2. **Face groups**: click faces, assign them to named groups (`support`, `load`, ...)
-3. **Volume mesh**: Gmsh tetrahedral mesh with one physical group per face group
-4. **Material** (PLA and other FDM plastics, resin, metals, or silicones such as Ecoflex
-   for a large-deformation hyperelastic solve with optional rigid-obstacle contact),
-5. **Supports & loads**, 6. **Run** on a [FeniCSx-server](https://fea.roboticos.co),
-7. **Results**: coloured safety factor / stress / displacement, deformation ×, report, ParaView
+3. **Volume mesh**: Gmsh tetrahedral mesh with one physical group per face group, or a
+   2D cross-section mesh for flat parts (see *2D: flat parts*)
+4. **Material**: PLA and other FDM plastics, resin, metals, or silicones such as Ecoflex
+5. **Analysis**: linear, large deflection (flexures, snap-fits, springs) or hyperelastic,
+   load steps and path, single or repeated flexing
+6. **Supports & loads**: fixed, displacement/roller, force, pressure, torque, rigid motion
+   (turn or shift faces as one body), elastic support, rigid-obstacle contact; each can
+   follow its own load schedule
+7. **Run** on a [FeniCSx-server](https://fea.roboticos.co)
+8. **Results**: coloured safety factor / stress / strain / displacement, deformation ×,
+   support reactions, force-stroke or moment-angle curve, report, ParaView
 
-It merges two earlier add-ons, BlendGmsh (steps 1-3) and FEniCSx CAE (steps 4-7).
+The panels are numbered in that order and tick themselves off as you go.
+
+It merges two earlier add-ons, BlendGmsh (steps 1-3) and FEniCSx CAE (steps 4-8).
 The mesher also works on its own, without Blender or a server (see *Mesher without Blender*).
 
 ## Install
@@ -47,6 +55,48 @@ supports, loads, material and job state: BlendFEA reads the same scene data.
 
 Meshes are now saved in a `fea/` folder next to the .blend (unsaved files: the temp folder)
 instead of always in the temp folder.
+
+## 2D: flat parts
+
+Many compliant parts are plates: laser-cut or printed flat, with the same outline through
+their whole thickness (flexures, spiral springs, snap hooks, bistable beams). For those,
+tick **2D (flat part)** in step 3. BlendFEA meshes only the outline, which solves about
+10x faster and handles fine features (thin arms, narrow slots) easily.
+
+**What counts as a flat part.** You still model and tag a normal 3D part; BlendFEA checks it
+is a single straight extrusion:
+
+| Works | Use a 3D mesh instead |
+|---|---|
+| Any outline: curves, spirals, slots, notches | Steps, pockets, bosses, counterbores |
+| Through-holes square to the plate | Holes or walls at an angle, tapers |
+| Rounded corners seen from above | Fillets or chamfers on the top/bottom edges |
+
+Rule of thumb: if you could laser-cut it from a plate, 2D works.
+
+**Tag the side faces.** In 2D, supports and loads go on the faces around the outline: a
+bore wall, the rim, the end of an arm. The flat top and bottom faces are ignored. The 2D
+box in step 3 shows the extrusion axis and thickness it found, and flags any group that is
+only on the top or bottom faces before you mesh (click the refresh icon after changing
+groups).
+
+**Settings** (step 3, under the checkbox):
+- *Extrusion*: Auto takes the direction of the largest flat faces. Pick X, Y, Z or Object Z
+  for a thin strip, whose largest faces are its sides.
+- *Element size*: 0 = a quarter of the thinnest wall.
+- *Plane stress* (thin plates, nearly every printed or laser-cut part) or *plane strain*
+  (a long prismatic part held at both ends along its length).
+
+**Loads in 2D** must lie in the cross-section; torques and rigid rotations turn about the
+extrusion axis. Each support/load box says so if one doesn't, and Run lists it.
+
+**Limits.** The load acts the same through the whole thickness, and 2D cannot show a plate
+buckling or twisting out of its plane. For a thin plate under compression, check once in
+3D. Results come back extruded into a 3D object, so they look and animate like a 3D run.
+
+**Example: a spiral torsion spring.** Outer ring tagged `clamp` (Fixed), the bore wall
+tagged `bore` (Rigid motion, angle about the extrusion axis), Large deflection on. The
+Results graph is the moment-angle curve; the reactions list the moment it takes.
 
 ## Mesher without Blender
 
