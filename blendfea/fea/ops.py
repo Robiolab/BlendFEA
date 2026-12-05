@@ -188,10 +188,10 @@ def check_connection(context=None):
     _conn.update(state="checking", msg=f"Checking {cl.server} ...", server=cl.server)
 
     def work():
-        kind, msg, _ = cl.check()
+        kind, msg, info = cl.check()
         if kind == "ok":
             _fetch_materials(cl)
-        _conn.update(state=kind, msg=msg)
+        _conn.update(state=kind, msg=msg, caps=(info or {}).get("capabilities"))
 
     _conn["thread"] = threading.Thread(target=work, daemon=True)
     _conn["thread"].start()

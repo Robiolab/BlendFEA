@@ -78,6 +78,24 @@ Open points:
 - [ ] Torque as a follower load (turns with the face) for large rotations; today: dead load
       plus a warning beyond 10 deg.
 
+## 7. Boundary conditions for springs and mechanisms (2026-12-05, with the crab-claw session)
+
+- [x] **Reactions** on every support: force and moment per group, at every step;
+  Results panel, and a "Y axis" choice for the viewport graph.
+- [x] **Rigid motion BC**: turn or shift a group as one body; the moment-angle drive.
+  Spiral spring (PETG, OD 24): k = 93.7 N mm/rad from FEA (mesh converged) vs a 52.7
+  estimate. The curve is asymmetric: it stiffens when wound one way and softens the other.
+  Peak strain at the slot ends: 7.1 % at +65 deg. The slots nearly close (0.06 mm).
+- [ ] **Elastic support** `"spring"` (k_normal, k_tangential per area), all analyses.
+- [ ] **Load schedule per BC** (`"schedule": [[s, amplitude], ...]`), held during an
+  out-and-back path. Client presets.
+- Later (design only):
+  - rigid groups with free or loaded DOFs (hinge, remote force, follower moment) via
+    dolfinx_mpc or Lagrange multipliers;
+  - self-contact (first a gap warning per step: the spiral slots close at 65 deg);
+  - cylindrical displacement components;
+  - a check for rigid-body modes the supports leave free.
+
 ### Scripted geometry (goes with 2D)
 - [ ] Parametric shapes (flexure length, thickness, angle) from a Python script or Geometry
       Nodes. Faces are named automatically, and jobs are submitted in batch with

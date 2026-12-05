@@ -34,9 +34,16 @@ import uuid
 import zipfile
 
 __version__ = "0.3.0"
-API_VERSION = 1          # must match fxserver.API_VERSION
+API_VERSION = 2          # newest fxserver.API_VERSION this client speaks (v1 still works)
 USER_AGENT = f"fxclient/{__version__}"   # urllib's default UA is blocked by some proxies
 DEFAULT_SERVER = "https://fea.roboticos.co"
+
+
+def capabilities_for(api_version: int) -> list:
+    """Capabilities of a server that does not list them (API v1)."""
+    caps = ["static", "hyperelastic", "large_deflection", "planar", "contact", "torque",
+            "reactions"]
+    return caps + (["rigid", "reaction_moments", "contact_moments"] if api_version >= 2 else [])
 
 
 class FxError(RuntimeError):
@@ -177,10 +184,13 @@ class Client:
         msg = (f"Connected to {self.server} (v{info.get('version')}, "
                f"{d.get('free_gb', 0):.0f} GB free)")
         srv_api = health.get("api_version", 1)
-        if srv_api != API_VERSION:
-            newer = "client" if srv_api > API_VERSION else "server"
+        if srv_api > API_VERSION:
             msg += (f". Warning: server API v{srv_api}, client API v{API_VERSION}; "
-                    f"update the {newer}")
+                    "update the client")
+        elif srv_api < API_VERSION:
+            msg += f" (server API v{srv_api}: newer features such as rigid motion are off)"
+        info = dict(info, api_version=srv_api,
+                    capabilities=health.get("capabilities") or capabilities_for(srv_api))
         return "ok", msg, info
 
     def materials(self):

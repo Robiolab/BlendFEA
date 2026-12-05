@@ -39,6 +39,9 @@ BC_TYPES = [
      "(elastomers, or Large deflection on)", "MOD_PHYSICS", 4),
     ("torque", "Torque", "Moment [N mm] that turns the faces about their centroid "
      "(right-hand rule, no net force)", "FILE_REFRESH", 5),
+    ("rigid", "Rigid motion", "The faces move as one rigid body: turned about a point by an "
+     "angle and shifted. Reports the moment / force it takes (e.g. turning a spring's hub)",
+     "ORIENTATION_GIMBAL", 6),
 ]
 
 TORQUE_AXIS_ITEMS = [
@@ -166,6 +169,20 @@ class BlendFEABC(bpy.types.PropertyGroup):
                                           "turn the way the faces are twisted")
     torque: FloatVectorProperty(name="Torque [N mm]", size=3, default=(0.0, 0.0, 100.0),
                                 subtype="XYZ")
+    rigid_point_mode: EnumProperty(name="About", default="CENTROID", items=[
+        ("CENTROID", "Centroid", "The centre of the group's faces"),
+        ("CUSTOM", "Point", "A point you give [mm], e.g. the axis of a bore")])
+    rigid_point: FloatVectorProperty(name="Point [mm]", size=3, default=(0.0, 0.0, 0.0),
+                                     subtype="XYZ", precision=3)
+    rigid_axis: EnumProperty(name="Axis", items=TORQUE_AXIS_ITEMS, default="POS_Z",
+                             description="Right-hand rule: thumb along the axis, fingers turn "
+                                         "the way the faces turn")
+    rigid_axis_vec: FloatVectorProperty(name="Axis vector", size=3, default=(0.0, 0.0, 1.0),
+                                        subtype="XYZ")
+    rigid_angle: FloatProperty(name="Angle [deg]", default=10.0, soft_min=-360.0,
+                               soft_max=360.0, precision=2)
+    rigid_trans: FloatVectorProperty(name="Shift [mm]", size=3, default=(0.0, 0.0, 0.0),
+                                     subtype="XYZ", precision=4)
     disp: FloatVectorProperty(name="Displacement [mm]", size=3, default=(0.0, 0.0, 0.0),
                               subtype="XYZ", precision=4)
     disp_mask: BoolVectorProperty(name="Constrain", size=3, default=(False, False, True),

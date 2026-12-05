@@ -323,6 +323,24 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                 _wrap(box, "Turns the group about its centroid (right-hand rule), no net force. "
                            "1 N m = 1000 N mm. In a large-deflection solve it gives a "
                            "moment-rotation curve", icon="INFO")
+                _wrap(box, "A torque keeps its direction: beyond ~10 deg of turning use Rigid "
+                           "motion (prescribe the angle, read the moment)", icon="ERROR")
+            elif bc.type == "rigid":
+                row = box.row(align=True)
+                row.prop(bc, "rigid_point_mode", expand=True)
+                if bc.rigid_point_mode == "CUSTOM":
+                    box.prop(bc, "rigid_point")
+                box.prop(bc, "rigid_axis")
+                if bc.rigid_axis == "CUSTOM":
+                    box.prop(bc, "rigid_axis_vec", text="")
+                box.prop(bc, "rigid_angle")
+                box.prop(bc, "rigid_trans")
+                _wrap(box, "The faces move as one rigid body, reached at the full load. The "
+                           "result lists the moment and force it takes; with Large deflection "
+                           "it gives a moment-angle curve (exact for any angle)", icon="INFO")
+                if core.solve_analysis(p) == "static" and abs(bc.rigid_angle) > 10:
+                    _wrap(box, "Over 10 deg: turn on Large deflection (a linear solve uses the "
+                               "small-angle motion)", icon="ERROR", alert=True)
             elif bc.type == "pressure":
                 box.prop(bc, "pressure")
                 box.label(text="1 MPa = 1 N/mm². Positive pushes in", icon="INFO")
@@ -365,7 +383,7 @@ class BLENDFEA_PT_run(_Base, bpy.types.Panel):
         p = context.scene.fx_cae
         L = self.layout
         probs = core.checklist(p, os.path.isfile(bpy.path.abspath(p.msh_path)),
-                               core.solve_analysis(p))
+                               core.solve_analysis(p), ops._conn.get("caps"))
         if probs:
             box = L.box()
             for pr in probs:

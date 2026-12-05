@@ -168,7 +168,28 @@ def torque_value(bc) -> list[float]:
     return [float(bc.torque_mag) * c for c in FORCE_DIRS[bc.torque_axis]]
 
 
+def rigid_value(bc) -> dict:
+    """Spec fields of a rigid BC: point [mm] (None = centroid), translation [mm], rotation
+    vector [deg]."""
+    if bc.rigid_axis == "CUSTOM":
+        a = np.asarray([float(c) for c in bc.rigid_axis_vec])
+        n = float(np.linalg.norm(a))
+        a = a / n if n > 0 else np.zeros(3)
+    else:
+        a = np.asarray(FORCE_DIRS[bc.rigid_axis], float)
+    return {"point": ([float(c) for c in bc.rigid_point] if bc.rigid_point_mode == "CUSTOM"
+                      else None),
+            "translation": [float(c) for c in bc.rigid_trans],
+            "rotation": (float(bc.rigid_angle) * a).tolist()}
+
+
 def bc_label(bc) -> str:
+    if bc.type == "rigid":
+        ax = "custom" if bc.rigid_axis == "CUSTOM" else DIR_LABEL[bc.rigid_axis]
+        out = f"{bc.rigid_angle:g} deg {ax}"
+        if any(abs(c) > 0 for c in bc.rigid_trans):
+            out += " + (" + ", ".join(f"{c:g}" for c in bc.rigid_trans) + ") mm"
+        return out
     if bc.type == "torque":
         if bc.torque_axis == "CUSTOM":
             return "(" + ", ".join(f"{c:g}" for c in bc.torque) + ") N mm"
@@ -207,6 +228,8 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
             bcs.append({"group": bc.group, "type": "pressure", "value": float(bc.pressure)})
         elif bc.type == "torque":
             bcs.append({"group": bc.group, "type": "torque", "value": torque_value(bc)})
+        elif bc.type == "rigid":
+            bcs.append({"group": bc.group, "type": "rigid", **rigid_value(bc)})
         elif bc.type == "contact":
             bcs.append({"group": bc.group, "type": "contact",
                         "obstacle": obstacle_value(bc, p.units)})
@@ -219,7 +242,8 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
     if fat > 0 and (analysis or p.analysis) == "large_deflection":
         overrides["fatigue_strain"] = fat / 100.0
     spec = {
-        "api_version": fxclient.API_VERSION,
+        # v1 unless a v2 feature is used, so older servers still take ordinary jobs
+        "api_version": 2 if any(b["type"] == "rigid" for b in bcs) else 1,
         "name": p.job_name or "blender job",
         "units": p.units,
         "analysis": analysis or p.analysis,
@@ -249,8 +273,8 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
 def validate_spec(spec: dict, mesh_groups: list[str] | None) -> list[str]:
     errs = []
     if spec["analysis"] == "static" or spec["analysis"] in NONLINEAR:
-        if not any(b["type"] in ("fixed", "displacement") for b in spec["bcs"]):
-            errs.append("Add at least one Fixed or Displacement support")
+        if not any(b["type"] in SUPPORT_TYPES for b in spec["bcs"]):
+            errs.append("Add at least one Fixed, Displacement or Rigid motion support")
         if not _has_load(spec["bcs"], spec["acceleration_g"]):
             errs.append("No loads defined (force, pressure, self weight, contact or a "
                         "non-zero displacement)")
@@ -271,10 +295,16 @@ def _has_load(bcs, gravity) -> bool:
             return True
         if b["type"] == "displacement" and any(v for v in b["value"] if v is not None):
             return True
+        if b["type"] == "rigid" and any(abs(v) > 0 for v in
+                                        list(b.get("rotation") or []) + list(b.get("translation") or [])):
+            return True
     return bool(gravity)
 
 
-def checklist(p, mesh_ok: bool, analysis="static") -> list[str]:
+SUPPORT_TYPES = ("fixed", "displacement", "rigid")
+
+
+def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
     """Problems that block a submit (empty list = ready). Cheap: called from draw()."""
     probs = []
     if not mesh_ok:
@@ -289,6 +319,9 @@ def checklist(p, mesh_ok: bool, analysis="static") -> list[str]:
             probs.append(f"A {b.type} entry has no group")
         elif b.group not in groups:
             probs.append(f"Group '{b.group}' is not in this mesh")
+    if caps is not None and "rigid" not in caps and any(b.type == "rigid" for b in active):
+        probs.append("This server is too old for Rigid motion (needs API v2): update it, or use "
+                     "a Displacement / Torque instead")
     if matlib.missing(p.material):
         probs.append(f"Material '{p.material}' is not on this server: pick another one")
     nonlinear = analysis in NONLINEAR
@@ -296,10 +329,10 @@ def checklist(p, mesh_ok: bool, analysis="static") -> list[str]:
         probs.append("Contact needs a large-deformation solve: turn on Large deflection in "
                      "step 4 (or use an elastomer such as Ecoflex)")
     if analysis == "static" or nonlinear:
-        if not any(b.type in ("fixed", "displacement") for b in active):
-            probs.append("Add a support (Fixed or Displacement)")
-        loads = [{"type": b.type, "value": [b.disp[i] if b.disp_mask[i] else None for i in range(3)]}
-                 for b in active]
+        if not any(b.type in SUPPORT_TYPES for b in active):
+            probs.append("Add a support (Fixed, Displacement or Rigid motion)")
+        loads = [{"type": b.type, "value": [b.disp[i] if b.disp_mask[i] else None for i in range(3)],
+                  **(rigid_value(b) if b.type == "rigid" else {})} for b in active]
         if not _has_load(loads, p.gravity):
             probs.append("Add a load (Force, Pressure, Self weight" +
                          (", Contact or a non-zero displacement)" if nonlinear else ")"))
@@ -565,6 +598,22 @@ def planar_spec(spec: dict, info: dict, mode: str = "plane_stress") -> list[str]
                                 f"axis {axs}")
                 loc[0] = loc[1] = 0.0
             b["value"] = loc
+        elif t == "rigid":
+            rot = to_local(b["rotation"], info)
+            ref = float(np.linalg.norm(b["rotation"]))
+            if not (small(rot[0], ref) and small(rot[1], ref)):
+                errs.append(f"'{b['group']}': in 2D a rigid motion may only turn about the "
+                            f"extrusion axis {axs}")
+            b["rotation"] = [0.0, 0.0, rot[2]]
+            tr = to_local(b["translation"], info)
+            if not small(tr[2], float(np.linalg.norm(b["translation"])) or 1.0):
+                errs.append(f"'{b['group']}': in 2D a rigid motion must shift within the "
+                            "cross-section (nothing along the extrusion axis)")
+            b["translation"] = [tr[0], tr[1], 0.0]
+            if b.get("point") is not None:
+                o_mm = np.asarray(info["origin"], float) * uf
+                pt = to_local((np.asarray(b["point"], float) - o_mm).tolist(), info)
+                b["point"] = [pt[0], pt[1], 0.0]
         elif t == "contact":
             ob = b["obstacle"]
             o_mm = np.asarray(info["origin"], float) * uf
