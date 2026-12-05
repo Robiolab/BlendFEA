@@ -25,6 +25,7 @@ import tempfile
 import pathlib
 
 import bpy  # type: ignore  # available inside Blender runtime
+import mathutils  # type: ignore
 
 from .vertex_groups import create_vertex_groups_per_island
 from .mesh_import import parse_stl, parse_obj
@@ -780,7 +781,7 @@ def read_msh_surface_groups(path):
     """Names of the dim-2 physical groups in a Gmsh .msh ($PhysicalNames is ASCII
     even in binary files)."""
     import re
-    names = []
+    found = []
     try:
         with open(path, "rb") as fh:
             inside = False
@@ -792,11 +793,13 @@ def read_msh_surface_groups(path):
                 if line == b"$EndPhysicalNames" or (not inside and line.startswith(b"$Nodes")):
                     break
                 m = re.match(rb'(\d+)\s+\d+\s+"(.*)"', line) if inside else None
-                if m and m.group(1) == b"2":
-                    names.append(m.group(2).decode(errors="replace"))
+                if m:
+                    found.append((int(m.group(1)), m.group(2).decode(errors="replace")))
     except OSError:
         pass
-    return names
+    dims = {d for d, _ in found}                # BC groups: curves of a 2D mesh, else surfaces
+    bdim = 1 if 1 in dims and 3 not in dims else 2
+    return [n for d, n in found if d == bdim]
 
 
 def _log_tail(path, n=40):
@@ -1006,6 +1009,9 @@ class BLENDFEA_OT_GenerateMesh(bpy.types.Operator):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
 
+        if props.planar:
+            return self._run_planar(context, obj, props, scene)
+
         source_path = _resolve_source_file(obj, props)
         is_brep = (
             source_path is not None
@@ -1115,5 +1121,57 @@ class BLENDFEA_OT_GenerateMesh(bpy.types.Operator):
         )
 
         # Register timer to poll subprocess on main thread (per MESH-03)
+        bpy.app.timers.register(_poll_mesh_subprocess, first_interval=0.5)
+        return {'FINISHED'}
+
+    def _run_planar(self, context, obj, props, scene):
+        """2D: send the triangulated part (world coordinates) and the triangles of each
+        group to `matching_library planar`; it finds the cross-section and meshes it."""
+        global _mesh_proc, _mesh_output_path, _mesh_log_fh, _mesh_scene, _mesh_expected, _mesh_t0
+        mesh = obj.data
+        mesh.calc_loop_triangles()
+        mw = obj.matrix_world
+        verts = [list(mw @ v.co) for v in mesh.vertices]
+        tris = [list(t.vertices) for t in mesh.loop_triangles]
+        tri_poly = [t.polygon_index for t in mesh.loop_triangles]
+        members = _group_members(obj, scene.fembc_groups)
+        groups = {}
+        for g, polys in zip(scene.fembc_groups, members):
+            if polys:
+                groups[g.name] = [k for k, pi in enumerate(tri_poly) if pi in polys]
+        if not groups:
+            self.report({'ERROR'}, "No faces assigned to any group on the active object.")
+            return {'CANCELLED'}
+        axis = {"X": [1, 0, 0], "Y": [0, 1, 0], "Z": [0, 0, 1]}.get(props.planar_axis)
+        if props.planar_axis == "LOCAL_Z":
+            axis = list(mw.to_3x3() @ mathutils.Vector((0, 0, 1)))
+        data = {"vertices": verts, "triangles": tris, "groups": groups, "axis": axis,
+                "mesh_size": props.planar_mesh_size or None}
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in obj.name)
+        out_dir = output_dir()
+        output_msh = os.path.join(out_dir, f"{safe}_2d.msh")
+        tmp_json = str(pathlib.Path(tempfile.gettempdir()) / "fembc_planar_part.json")
+        with open(tmp_json, "w") as f:
+            json.dump(data, f)
+        try:
+            lib_dir()
+        except RuntimeError as exc:
+            props.mesh_status = f"Mesh generation failed: {exc}"
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        props.mesh_status = "Generating mesh..."
+        props.mesh_warning = ""
+        props.msh_output_path = ""
+        _mesh_t0 = time.time()
+        props.mesh_log_path = os.path.join(out_dir, f"{safe}_2d.mesh.log")
+        props.groups_object = obj.name
+        _mesh_output_path = output_msh
+        _mesh_scene = scene.name
+        _mesh_expected = list(groups)
+        _mesh_log_fh = open(props.mesh_log_path, "w", encoding="utf-8")
+        _mesh_proc = subprocess.Popen(
+            [sys.executable, "-m", "matching_library", "planar", tmp_json, output_msh],
+            env={**os.environ, "PYTHONPATH": _subprocess_pythonpath(), "PYTHONUNBUFFERED": "1"},
+            stdout=_mesh_log_fh, stderr=subprocess.STDOUT, text=True)
         bpy.app.timers.register(_poll_mesh_subprocess, first_interval=0.5)
         return {'FINISHED'}

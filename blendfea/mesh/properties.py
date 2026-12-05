@@ -31,6 +31,19 @@ class BlendFEAMeshProps(bpy.types.PropertyGroup):
         description="brep = STEP import (tags whole CAD surfaces), mesh = STL/OBJ (tags individual triangles)",
         default="",
     )
+    planar: bpy.props.BoolProperty(
+        name="2D (flat part)", default=False,
+        description="Mesh the cross-section in 2D (about 10x faster). The part must be a "
+                    "straight extrusion; tag its side faces as usual")
+    planar_axis: bpy.props.EnumProperty(
+        name="Extrusion", default="AUTO",
+        items=[("AUTO", "Auto", "The direction of the largest flat faces"),
+               ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""),
+               ("LOCAL_Z", "Object Z", "The object's local Z axis")],
+        description="Direction the part is extruded along (its thickness direction)")
+    planar_mesh_size: bpy.props.FloatProperty(
+        name="Element size", default=0.0, min=0.0, precision=4,
+        description="2D element size in scene units (0 = auto: a quarter of the thinnest wall)")
     msh_output_path: bpy.props.StringProperty(
         name="MSH Output Path",
         description="Path of the most recently generated .msh file",

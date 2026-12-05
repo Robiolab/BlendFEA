@@ -85,7 +85,7 @@ def scan_groups(p):
         return []
     mtime = os.path.getmtime(path)
     changed = path != p.msh_scanned_path or msh_changed(p, path)
-    names = [n for d, n in core.read_msh_groups(path) if d == 2]
+    names = core.boundary_groups(core.read_msh_groups(path))
     areas = {} if changed else {g.name: g.area for g in p.groups}
     p.groups.clear()
     for n in names:
@@ -141,7 +141,7 @@ class BLENDFEA_OT_bc_add(bpy.types.Operator):
     def description(cls, context, props):
         what = {"fixed": "a fixed support", "displacement": "a displacement / roller support",
                 "force": "a force", "pressure": "a pressure",
-                "contact": "contact with a rigid obstacle"}.get(props.type, props.type)
+                "contact": "contact with a rigid obstacle", "torque": "a torque"}.get(props.type, props.type)
         return f"Add {what}" + (f" on '{props.group}'" if props.group else "")
 
     def execute(self, context):
@@ -361,6 +361,12 @@ class _SubmitBase:
             return {"CANCELLED"}
         spec = core.build_spec(p, {"blender": bpy.app.version_string,
                                    "blend": bpy.data.filepath, "mesh": path}, analysis)
+        info = core.planar_info(path)
+        if info is not None:          # a 2D mesh: vectors into its cross-section frame
+            errs = core.planar_spec(spec, info, p.planar_mode)
+            if errs:
+                self.report({"ERROR"}, errs[0])
+                return {"CANCELLED"}
         ob = context.active_object
         if ob is not None and "fea_job" not in ob:
             p.source_object = ob.name
@@ -374,7 +380,8 @@ class BLENDFEA_OT_submit(_SubmitBase, bpy.types.Operator):
     bl_idname = "blendfea.submit"
     bl_label = "Solve"
     bl_description = ("Upload the mesh, supports and loads to the FEniCSx server and solve "
-                      "(linear static, or hyperelastic for elastomer materials)")
+                      "(linear static, large deflection when turned on, or hyperelastic for "
+                      "elastomer materials)")
     ANALYSIS = "solve"
 
 
@@ -524,6 +531,8 @@ def deform_scale_changed(p, context):
     for o in _result_objects():
         try:
             apply_deformation(o, p.deform_scale)
+            from . import anim
+            anim.rescale(o, p.deform_scale, p.animate)
         except Exception as e:   # never break the property update
             print("[BlendFEA] deformation:", e)
 
@@ -689,14 +698,19 @@ def import_results(context, folder, scene=None):
     scene = scene or context.scene
     p = scene.fx_cae
     d = np.load(os.path.join(folder, "surface_results.npz"))
-    pts, tris = d["points"], d["triangles"]
     job = os.path.basename(os.path.normpath(folder))
-    summ = {}
+    summ, frame = {}, None
     try:
         with open(os.path.join(folder, "result.json")) as fh:
-            summ = json.load(fh).get("summary") or {}
-    except OSError:
+            res = json.load(fh)
+        summ = res.get("summary") or {}
+        frame = ((res.get("spec") or {}).get("client") or {}).get("planar_frame")
+    except (OSError, ValueError):
         pass
+    planar = "dim" in d and int(d["dim"]) == 2
+    if planar:                  # 2D result: shown as the extruded part
+        d = core.planar_to_3d(d, frame)
+    pts, tris = d["points"], d["triangles"]
     kind = "BCs" if "sf" not in d else "FEA"
     name = f"{kind} {p.job_name or 'job'} {job[-6:]}"
     me = bpy.data.meshes.new(name)
@@ -745,6 +759,13 @@ def import_results(context, folder, scene=None):
                                  else auto_deform_scale(0.08 * diag / umax))
         p.deform_scale = obj["fea_auto_scale"]
         apply_deformation(obj, p.deform_scale)
+        if planar:
+            obj["fea_planar_frame"] = json.dumps(frame) if frame else "{}"
+        from . import anim     # nonlinear results: one key per load step (frames.npz)
+        try:
+            anim.import_frames(obj, folder, p.deform_scale, scene, p.animate)
+        except Exception as e:  # the static result is still useful
+            print("[BlendFEA] animation frames:", e)
 
     me.materials.append(bpy.data.materials.get("FEA_result") or _make_material())
     obj["fea_job"] = job

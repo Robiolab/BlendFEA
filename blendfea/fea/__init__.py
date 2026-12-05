@@ -8,8 +8,8 @@ except ModuleNotFoundError:
     _BPY_AVAILABLE = False
 
 if _BPY_AVAILABLE:
-    from . import ops, props, ui
-    _modules = (props, ops, ui)
+    from . import anim, ops, props, ui
+    _modules = (props, ops, ui, anim)
 else:
     _modules = ()
 

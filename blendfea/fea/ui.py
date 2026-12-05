@@ -6,7 +6,7 @@ import textwrap
 
 import bpy
 
-from . import core, ops
+from . import anim, core, ops
 from . import materials as matlib
 from ..mesh import operators as mesh_ops
 from .. import compat
@@ -193,6 +193,14 @@ class BLENDFEA_PT_material(_Base, bpy.types.Panel):
                                                   else "this add-on version") + " (offline)",
                     icon="BLANK1")
         hyper = matlib.is_hyper(p.material)
+        pinfo = core.planar_info(bpy.path.abspath(p.msh_path))
+        if pinfo is not None:
+            box2 = L.box()
+            box2.label(text=f"2D mesh: cross-section, thickness {pinfo['thickness']:.4g}",
+                       icon="MESH_PLANE")
+            box2.prop(p, "planar_mode", text="")
+            _wrap(box2, "Loads must lie in the cross-section; torques turn about the "
+                        "extrusion axis", icon="INFO", active=False)
         if hyper:
             _wrap(L, "Elastomer: Solve runs a large-deformation hyperelastic analysis. "
                      "The check compares peak strain with the elongation at break.", icon="INFO")
@@ -200,6 +208,27 @@ class BLENDFEA_PT_material(_Base, bpy.types.Panel):
             col.prop(p, "hyper_model", text="Model")
             col.prop(p, "hyper_formulation", text="")
             col.prop(p, "load_steps")
+            col.prop(p, "load_path", text="")
+        else:
+            L.prop(p, "large_deflection")
+            if p.large_deflection:
+                _wrap(L, "Nonlinear solve for flexures and snap-fits. To see a snap-through, "
+                         "push with a Displacement (not a Force); the report shows the "
+                         "force-stroke curve.", icon="INFO")
+                col = L.column(align=True)
+                col.prop(p, "load_steps")
+                col.prop(p, "load_path", text="")
+                row = L.row(align=True)
+                row.label(text="Flexed:")
+                row.prop(p, "duty", expand=True)
+                if p.duty == "CYCLIC":
+                    fs = (m or {}).get("fatigue_strain")
+                    L.prop(p, "fatigue_strain_pct",
+                           text=f"Allowed strain % (0 = {fs * 100:.2g})" if fs
+                           else "Allowed strain %")
+                    if not fs and p.fatigue_strain_pct <= 0:
+                        _wrap(L, "This material has no repeated-flexing limit: enter one",
+                              icon="ERROR", alert=True)
         if matlib.is_fdm(p.material):
             L.label(text="Layers stack along (print direction):")
             row = L.row()
@@ -251,7 +280,7 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                 txt = g.name + (f"  ({g.area:.4g} mm²)" if g.area >= 0 else "")
                 row.label(text=txt, icon=icon)
                 quick = ("fixed", "force", "pressure") + (
-                    ("contact",) if matlib.is_hyper(p.material) else ())
+                    ("contact",) if core.solve_analysis(p) in core.NONLINEAR else ())
                 for t in quick:
                     op = row.operator("blendfea.bc_add", text="", icon=BC_ICON[t])
                     op.type, op.group = t, g.name
@@ -285,6 +314,15 @@ class BLENDFEA_PT_bcs(_Base, bpy.types.Panel):
                 else:
                     box.prop(bc, "force_mag")
                 box.label(text="Total force, spread evenly over the group", icon="INFO")
+            elif bc.type == "torque":
+                box.prop(bc, "torque_axis")
+                if bc.torque_axis == "CUSTOM":
+                    box.prop(bc, "torque", text="")
+                else:
+                    box.prop(bc, "torque_mag")
+                _wrap(box, "Turns the group about its centroid (right-hand rule), no net force. "
+                           "1 N m = 1000 N mm. In a large-deflection solve it gives a "
+                           "moment-rotation curve", icon="INFO")
             elif bc.type == "pressure":
                 box.prop(bc, "pressure")
                 box.label(text="1 MPa = 1 N/mm². Positive pushes in", icon="INFO")
@@ -349,7 +387,8 @@ class BLENDFEA_PT_run(_Base, bpy.types.Panel):
 
         if p.job_state:
             stage = p.job_stage if p.job_state == "running" and p.job_stage else ""
-            kind = {"mesh_check": "check", "hyperelastic": "hyperelastic solve"}.get(
+            kind = {"mesh_check": "check", "hyperelastic": "hyperelastic solve",
+                    "large_deflection": "large-deflection solve"}.get(
                 p.last_analysis, "solve")
             row = L.row(align=True)
             row.label(text=f"{kind}: {p.job_state}" + (f" · {stage}" if stage else ""),
@@ -423,6 +462,22 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
             if isinstance(umax, (int, float)):
                 shown = (f"shown ×{p.deform_scale:g}" if p.deform_scale > 0 else "not shown")
                 L.label(text=f"Max displacement {umax:.3g} mm ({shown})", icon="INFO")
+            if anim.has_motion(newest):
+                box = L.box()
+                row = box.row(align=True)
+                row.prop(p, "animate", icon="PLAY" if not p.animate else "PAUSE", toggle=True)
+                if p.animate:
+                    row.operator("screen.animation_play", text="", icon="PLAY")
+                    box.prop(context.scene, "frame_current", text="Frame")
+                    if p.deform_scale <= 0:
+                        box.label(text="Deformation is 0: nothing moves", icon="ERROR")
+                box.prop(p, "show_curve")
+                c = anim.curve_of(newest)
+                s_ = anim.current_step(newest, context.scene, p.animate and p.deform_scale > 0)
+                box.label(text=f"{c['xlabel'].split(' [')[0]} {core.value_at(c['x'], s_):.3g}, "
+                               f"{c['ylabel'].split(' [')[0]} {core.value_at(c['y'], s_):.3g}"
+                               f"  (load {core.value_at(c['load'], s_) * 100:.0f}%)",
+                          icon="GRAPH")
         if bpy.data.objects.get(p.source_object):
             L.operator("blendfea.toggle_original", icon="HIDE_OFF")
 
@@ -441,7 +496,7 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
             row = L.row(align=True)
             fields = [("sf", "Safety"), ("von_mises", "Stress"), ("disp_magnitude", "Displ."),
                       ("bc", "BCs")]
-            if p.last_analysis == "hyperelastic":
+            if p.last_analysis in core.NONLINEAR:
                 fields.insert(1, ("strain_max", "Strain"))
             for f, lab in fields:
                 row.operator("blendfea.color_by", text=lab, depress=p.color_field == f).field = f

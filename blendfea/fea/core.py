@@ -36,6 +36,14 @@ def read_msh_groups(path: str) -> list[tuple[int, str]]:
     return out
 
 
+def boundary_groups(groups: list[tuple[int, str]]) -> list[str]:
+    """Names of the BC groups: one dimension below the mesh (surfaces of a volume mesh,
+    curves of a 2D mesh)."""
+    dims = {d for d, _ in groups}
+    bdim = 1 if 1 in dims and 3 not in dims else 2
+    return [n for d, n in groups if d == bdim]
+
+
 UNIT_TO_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
 
 
@@ -103,10 +111,18 @@ DIR_LABEL = {"NEG_Z": "-Z", "POS_Z": "+Z", "NEG_X": "-X", "POS_X": "+X", "NEG_Y"
              "POS_Y": "+Y", "NORMAL": "push", "CUSTOM": ""}
 
 
+NONLINEAR = ("hyperelastic", "large_deflection")
+LOAD_PATHS = {"OUT": [1.0], "OUT_BACK": [1.0, 0.0]}
+
+
 def solve_analysis(p) -> str:
     """The analysis the Solve button runs: what the server says the material needs
-    (hyperelastic for elastomers, else linear static)."""
-    return matlib.analysis_for(p.material)
+    (hyperelastic for elastomers, else linear static), or large deflection for a stiff
+    material when that option is on."""
+    a = matlib.analysis_for(p.material)
+    if a == "static" and getattr(p, "large_deflection", False):
+        return "large_deflection"
+    return a
 
 
 def obstacle_value(bc, units="mm") -> dict:
@@ -145,7 +161,18 @@ def force_value(bc):
     return [float(bc.force_mag) * c for c in FORCE_DIRS[bc.force_dir]]
 
 
+def torque_value(bc) -> list[float]:
+    """Spec value for a torque BC: moment vector [N mm]."""
+    if bc.torque_axis == "CUSTOM":
+        return [float(c) for c in bc.torque]
+    return [float(bc.torque_mag) * c for c in FORCE_DIRS[bc.torque_axis]]
+
+
 def bc_label(bc) -> str:
+    if bc.type == "torque":
+        if bc.torque_axis == "CUSTOM":
+            return "(" + ", ".join(f"{c:g}" for c in bc.torque) + ") N mm"
+        return f"{bc.torque_mag:g} N mm {DIR_LABEL[bc.torque_axis]}"
     if bc.type == "force":
         if bc.force_dir == "CUSTOM":
             return "(" + ", ".join(f"{c:g}" for c in bc.force) + ") N"
@@ -178,6 +205,8 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
             bcs.append({"group": bc.group, "type": "force", "value": force_value(bc)})
         elif bc.type == "pressure":
             bcs.append({"group": bc.group, "type": "pressure", "value": float(bc.pressure)})
+        elif bc.type == "torque":
+            bcs.append({"group": bc.group, "type": "torque", "value": torque_value(bc)})
         elif bc.type == "contact":
             bcs.append({"group": bc.group, "type": "contact",
                         "obstacle": obstacle_value(bc, p.units)})
@@ -186,6 +215,9 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
         overrides["stiffness_scale"] = float(p.stiffness_scale)
     if abs(p.strength_scale - 1.0) > 1e-9:
         overrides["strength_scale"] = float(p.strength_scale)
+    fat = float(getattr(p, "fatigue_strain_pct", 0.0) or 0.0)
+    if fat > 0 and (analysis or p.analysis) == "large_deflection":
+        overrides["fatigue_strain"] = fat / 100.0
     spec = {
         "api_version": fxclient.API_VERSION,
         "name": p.job_name or "blender job",
@@ -200,25 +232,31 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
         "solver": {"type": p.solver, "np": int(p.np)},
         "client": client_info or {},
     }
-    if matlib.is_hyper(p.material):
-        spec["hyperelastic"] = {
-            "model": None if p.hyper_model == "MATERIAL" else p.hyper_model,
-            "formulation": p.hyper_formulation, "load_steps": int(p.load_steps)}
-        if spec["element_order"] == 1 and p.hyper_formulation != "displacement":
-            spec["element_order"] = 2      # mixed u-p needs P2/P1
+    if spec["analysis"] in NONLINEAR or matlib.is_hyper(p.material):
+        hs = {"load_steps": int(p.load_steps),
+              "load_path": LOAD_PATHS.get(getattr(p, "load_path", "OUT"), [1.0])}
+        if spec["analysis"] == "large_deflection":
+            hs["duty"] = "cyclic" if getattr(p, "duty", "SINGLE") == "CYCLIC" else "single"
+        else:
+            hs.update({"model": None if p.hyper_model == "MATERIAL" else p.hyper_model,
+                       "formulation": p.hyper_formulation})
+            if spec["element_order"] == 1 and p.hyper_formulation != "displacement":
+                spec["element_order"] = 2      # mixed u-p needs P2/P1
+        spec["hyperelastic"] = hs
     return spec
 
 
 def validate_spec(spec: dict, mesh_groups: list[str] | None) -> list[str]:
     errs = []
-    if spec["analysis"] in ("static", "hyperelastic"):
+    if spec["analysis"] == "static" or spec["analysis"] in NONLINEAR:
         if not any(b["type"] in ("fixed", "displacement") for b in spec["bcs"]):
             errs.append("Add at least one Fixed or Displacement support")
         if not _has_load(spec["bcs"], spec["acceleration_g"]):
             errs.append("No loads defined (force, pressure, self weight, contact or a "
                         "non-zero displacement)")
     if spec["analysis"] == "static" and any(b["type"] == "contact" for b in spec["bcs"]):
-        errs.append("Contact needs an elastomer material (hyperelastic analysis)")
+        errs.append("Contact needs a large-deformation solve (Large deflection, or an "
+                    "elastomer material)")
     if mesh_groups is not None:
         for b in spec["bcs"]:
             if b["group"] not in mesh_groups:
@@ -229,7 +267,7 @@ def validate_spec(spec: dict, mesh_groups: list[str] | None) -> list[str]:
 def _has_load(bcs, gravity) -> bool:
     """bcs: spec dicts. A non-zero prescribed displacement also loads the part."""
     for b in bcs:
-        if b["type"] in ("force", "pressure", "contact"):
+        if b["type"] in ("force", "pressure", "contact", "torque"):
             return True
         if b["type"] == "displacement" and any(v for v in b["value"] if v is not None):
             return True
@@ -253,18 +291,18 @@ def checklist(p, mesh_ok: bool, analysis="static") -> list[str]:
             probs.append(f"Group '{b.group}' is not in this mesh")
     if matlib.missing(p.material):
         probs.append(f"Material '{p.material}' is not on this server: pick another one")
-    hyper = matlib.is_hyper(p.material)
-    if any(b.type == "contact" for b in active) and not hyper:
-        probs.append("Contact needs an elastomer material (e.g. Ecoflex): linear static "
-                     "analysis has no contact")
-    if analysis in ("static", "hyperelastic"):
+    nonlinear = analysis in NONLINEAR
+    if any(b.type == "contact" for b in active) and not nonlinear:
+        probs.append("Contact needs a large-deformation solve: turn on Large deflection in "
+                     "step 4 (or use an elastomer such as Ecoflex)")
+    if analysis == "static" or nonlinear:
         if not any(b.type in ("fixed", "displacement") for b in active):
             probs.append("Add a support (Fixed or Displacement)")
         loads = [{"type": b.type, "value": [b.disp[i] if b.disp_mask[i] else None for i in range(3)]}
                  for b in active]
         if not _has_load(loads, p.gravity):
             probs.append("Add a load (Force, Pressure, Self weight" +
-                         (", Contact or a non-zero displacement)" if hyper else ")"))
+                         (", Contact or a non-zero displacement)" if nonlinear else ")"))
     return probs
 
 
@@ -303,3 +341,255 @@ def bc_colors(bc):
 def srgb_to_linear(c):
     c = np.asarray(c, float)
     return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+# ---------------------------------------------------------------- motion (frames.npz)
+def curve_from_frames(fr) -> dict:
+    """Plot data for the viewport graph from a frames.npz mapping: force vs stroke of the
+    drive when there is one, else max displacement vs load. JSON-able."""
+    lf = np.asarray(fr["curve_load_factor"], float)
+    d = np.asarray(fr["curve_drive_mm"], float)
+    f = np.asarray(fr["curve_drive_N"], float)
+    if len(d) > 1 and np.all(np.isfinite(d)) and np.all(np.isfinite(f)):
+        xu, fu = [str(v) for v in fr["drive_units"]] if "drive_units" in fr else ("mm", "N")
+        rot = xu == "deg"
+        x, y = d, f
+        xl, yl = f"{'rotation' if rot else 'stroke'} [{xu}]", f"{'moment' if rot else 'force'} [{fu}]"
+    else:
+        x, y = lf * 100.0, np.asarray(fr["curve_max_displacement_mm"], float)
+        xl, yl = "load [%]", "max |u| [mm]"
+    return {"x": x.tolist(), "y": y.tolist(), "xlabel": xl, "ylabel": yl,
+            "load": lf.tolist(), "turn": int(np.argmax(x)) if len(x) else 0,
+            "frame_step": np.asarray(fr["frame_step"], int).tolist(),
+            "results_step": int(fr["results_step"])}
+
+
+def anim_spacing(n_frames: int) -> int:
+    """Timeline frames per stored step: the whole stroke in about 4 s at 24 fps."""
+    return int(max(1, min(6, round(96 / max(n_frames - 1, 1)))))
+
+
+def frame_to_step(frame: float, start: int, spacing: int, frame_step) -> float:
+    """Fractional curve step shown at a timeline frame (frames hold every stored step,
+    `spacing` timeline frames apart, starting at `start`)."""
+    n = len(frame_step)
+    if n == 0:
+        return 0.0
+    t = min(max((frame - start) / max(spacing, 1), 0.0), n - 1)
+    i = min(int(t), n - 2) if n > 1 else 0
+    if n == 1:
+        return float(frame_step[0])
+    a = t - i
+    return frame_step[i] + a * (frame_step[i + 1] - frame_step[i])
+
+
+def value_at(values, s: float) -> float:
+    """values[] linearly interpolated at a fractional index."""
+    n = len(values)
+    if n == 0:
+        return float("nan")
+    s = min(max(s, 0.0), n - 1)
+    i = min(int(s), n - 2) if n > 1 else 0
+    if n == 1:
+        return float(values[0])
+    return float(values[i] + (s - i) * (values[i + 1] - values[i]))
+
+
+def axis_range(v) -> tuple[float, float]:
+    """Plot range that includes 0 and the data, padded 5 %."""
+    v = np.asarray(v, float)
+    v = v[np.isfinite(v)]
+    lo, hi = min(0.0, float(v.min()) if len(v) else 0.0), max(0.0, float(v.max()) if len(v) else 1.0)
+    pad = 0.05 * ((hi - lo) or 1.0)
+    return lo - (pad if lo < 0 else 0.0), hi + pad
+
+
+# ---------------------------------------------------------------- 2D (planar) parts
+PLANAR_MODES = ("plane_stress", "plane_strain")
+
+
+def planar_sidecar(msh_path: str) -> str:
+    import os
+    return os.path.splitext(msh_path)[0] + ".planar.json"
+
+
+def planar_info(msh_path: str) -> dict | None:
+    """The frame written by the 2D mesher next to a 2D .msh, or None (a 3D mesh)."""
+    import json
+    import os
+    if not msh_path:
+        return None
+    path = planar_sidecar(msh_path)
+    if not os.path.isfile(path) or (os.path.isfile(msh_path)
+                                    and os.path.getmtime(path) < os.path.getmtime(msh_path) - 5):
+        return None
+    try:
+        with open(path) as fh:
+            info = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return info if all(k in info for k in ("origin", "e1", "e2", "axis", "thickness")) else None
+
+
+def _frame_rows(info):
+    return np.array([info["e1"], info["e2"], info["axis"]], float)
+
+
+def to_local(vec, info, allow_free=False):
+    """World vector -> (x, y, along-axis) in the 2D frame. With allow_free, None entries
+    (free components) stay None where they feed a local component."""
+    R = _frame_rows(info)
+    if not allow_free or all(v is not None for v in vec):
+        return (R @ np.array([0.0 if v is None else float(v) for v in vec])).tolist()
+    out = []
+    for i in range(3):
+        cols = [j for j in range(3) if abs(R[i, j]) > 1e-9]
+        out.append(None if any(vec[j] is None for j in cols)
+                   else float(sum(R[i, j] * vec[j] for j in cols)))
+    return out
+
+
+def planar_spec(spec: dict, info: dict, mode: str = "plane_stress") -> list[str]:
+    """Turn a spec written in world coordinates into one for the 2D mesh (in place):
+    vectors into the cross-section frame, 'planar' with the thickness in mm, the frame in
+    spec['client'] (results are mapped back with it). Returns problems for the user."""
+    uf = UNIT_TO_MM.get(spec.get("units", "mm"), 1.0)
+    errs = []
+    ax = np.asarray(info["axis"], float)
+    axs = "(" + ", ".join(f"{c:.3g}" for c in ax) + ")"
+
+    def small(x, ref):
+        return abs(x) <= 1e-6 * max(ref, 1e-12)
+
+    for b in spec["bcs"]:
+        t, v = b["type"], b.get("value")
+        if t == "displacement":
+            loc = to_local(v, info, allow_free=True)
+            if loc[2] is not None and abs(loc[2]) > 1e-12:
+                errs.append(f"'{b['group']}': in 2D a displacement along the extrusion axis {axs} "
+                            "must be free or 0")
+            R = np.abs(_frame_rows(info))
+            on_axes = bool(np.all((R < 1e-9) | (np.abs(R - 1) < 1e-9)))
+            if any(c is None for c in v) and not on_axes:
+                errs.append(f"'{b['group']}': free (unheld) directions only work in 2D when the "
+                            "part's cross-section lies along world axes")
+            loc[2] = None
+            if all(c is None for c in loc):
+                errs.append(f"'{b['group']}': no in-plane component is held")
+            b["value"] = loc
+        elif t in ("force", "torque") and isinstance(v, list):
+            loc = to_local(v, info)
+            ref = float(np.linalg.norm(v))
+            if t == "force":
+                if not small(loc[2], ref):
+                    errs.append(f"'{b['group']}': in 2D a force must lie in the cross-section "
+                                f"(no part along the extrusion axis {axs})")
+                loc[2] = 0.0
+            else:
+                if not (small(loc[0], ref) and small(loc[1], ref)):
+                    errs.append(f"'{b['group']}': in 2D a torque must turn about the extrusion "
+                                f"axis {axs}")
+                loc[0] = loc[1] = 0.0
+            b["value"] = loc
+        elif t == "contact":
+            ob = b["obstacle"]
+            o_mm = np.asarray(info["origin"], float) * uf
+            ob["point"] = to_local((np.asarray(ob["point"], float) - o_mm).tolist(), info)
+            ob["point"][2] = 0.0
+            ob["motion"] = to_local(ob["motion"], info)
+            if not small(ob["motion"][2], np.linalg.norm(ob["motion"]) or 1):
+                errs.append(f"'{b['group']}': in 2D the obstacle must move within the "
+                            "cross-section")
+            ob["motion"][2] = 0.0
+            if ob["kind"] == "plane":
+                ob["normal"] = to_local(ob["normal"], info)
+                if not small(ob["normal"][2], 1.0) and abs(ob["normal"][2]) > 1e-3:
+                    errs.append(f"'{b['group']}': in 2D the obstacle plane must be square to the "
+                                "cross-section (its normal in the cross-section plane)")
+                ob["normal"][2] = 0.0
+            elif ob["kind"] == "cylinder":
+                a = np.asarray(to_local(ob["axis"], info), float)
+                if np.linalg.norm(a[:2]) > 1e-3 * np.linalg.norm(a):
+                    errs.append(f"'{b['group']}': in 2D a cylinder obstacle must run along the "
+                                f"extrusion axis {axs}")
+                ob["axis"] = [0.0, 0.0, 1.0]
+    g = spec.get("acceleration_g")
+    if g:
+        loc = to_local(g, info)
+        if not small(loc[2], float(np.linalg.norm(g))):
+            errs.append("Self weight: in 2D gravity must lie in the cross-section plane (lay the "
+                        "part so its extrusion axis is horizontal, or turn self weight off)")
+        loc[2] = 0.0
+        spec["acceleration_g"] = loc
+    spec["build_direction"] = to_local(spec["build_direction"], info)
+    spec["planar"] = {"mode": mode if mode in PLANAR_MODES else "plane_stress",
+                      "thickness": float(info["thickness"]) * uf}
+    spec.setdefault("client", {})["planar_frame"] = {
+        k: info[k] for k in ("origin", "e1", "e2", "axis", "thickness")}
+    return errs
+
+
+def planar_to_3d(d, frame: dict | None) -> dict:
+    """A 2D surface_results mapping -> the same keys for a 3D prism (world coordinates,
+    mesh-file units): bottom cap, top cap, side walls along the boundary edges. Point
+    fields are repeated on both caps; 'displacement' is turned into world axes."""
+    pts2 = np.asarray(d["points"], float)
+    tri = np.asarray(d["triangles"], np.int64)
+    n = len(pts2)
+    if frame is None:      # no frame (e.g. a CLI job): the xy plane, z up
+        frame = {"origin": [0, 0, 0], "e1": [1, 0, 0], "e2": [0, 1, 0], "axis": [0, 0, 1],
+                 "thickness": float(d["thickness"]) / float(d["unit_factor"])}
+    o = np.asarray(frame["origin"], float)
+    e1, e2, ax = (np.asarray(frame[k], float) for k in ("e1", "e2", "axis"))
+    th = float(frame["thickness"])
+    bot = o + pts2[:, :1] * e1 + pts2[:, 1:2] * e2
+    P = np.concatenate([bot, bot + th * ax])
+    # caps: bottom faces -axis, top +axis
+    u_, v_ = pts2[tri[:, 1], :2] - pts2[tri[:, 0], :2], pts2[tri[:, 2], :2] - pts2[tri[:, 0], :2]
+    a2 = u_[:, 0] * v_[:, 1] - u_[:, 1] * v_[:, 0]
+    ccw = a2 > 0
+    tb = np.where(ccw[:, None], tri[:, ::-1], tri)
+    tt = np.where(ccw[:, None], tri, tri[:, ::-1]) + n
+    # sides from the boundary edges, outward = away from the triangle that holds the edge
+    edges = np.asarray(d["edges"], np.int64) if "edges" in d else np.zeros((0, 2), np.int64)
+    owner = {}
+    for k, t in enumerate(tri):
+        for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+            owner[(min(a, b), max(a, b))] = k
+    sides, sbc = [], []
+    bc = np.asarray(d["bc"]) if "bc" in d else np.zeros(len(tri), np.uint8)
+    for a, b in edges:
+        k = owner.get((min(a, b), max(a, b)))
+        if k is None:
+            continue
+        c = pts2[tri[k], :2].mean(axis=0)
+        dvec = pts2[b, :2] - pts2[a, :2]
+        out = np.array([dvec[1], -dvec[0]])          # right of a->b
+        if np.dot(out, 0.5 * (pts2[a, :2] + pts2[b, :2]) - c) < 0:
+            a, b = b, a
+        sides += [[a, b, b + n], [a, b + n, a + n]]
+        sbc += [bc[k], bc[k]]
+    T = np.concatenate([tb, tt] + ([np.asarray(sides, np.int64)] if sides else []))
+    out = {"points": P, "triangles": T.astype(np.int32),
+           "bc": np.concatenate([bc, bc, np.asarray(sbc, bc.dtype)]),
+           "entity": np.zeros(len(T), np.int32), "n_2d": n}
+    for k in d:
+        if k in out or k in ("edges", "edge_entity", "dim", "thickness", "planar_mode", "entity"):
+            continue
+        v = np.asarray(d[k])
+        if v.ndim >= 1 and len(v) == n:
+            if k == "displacement":
+                v = v[:, :1] * e1 + v[:, 1:2] * e2
+            out[k] = np.concatenate([v, v])
+        else:
+            out[k] = v
+    return out
+
+
+def planar_frames_to_3d(U, frame: dict) -> np.ndarray:
+    """frames.npz displacement (n_frames, n, 3) in the 2D frame -> (n_frames, 2 n, 3)
+    world, in the point order of planar_to_3d."""
+    U = np.asarray(U)
+    e1, e2 = (np.asarray(frame[k], U.dtype) for k in ("e1", "e2"))
+    W = U[..., :1] * e1 + U[..., 1:2] * e2
+    return np.concatenate([W, W], axis=1)

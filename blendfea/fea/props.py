@@ -36,7 +36,17 @@ BC_TYPES = [
     ("pressure", "Pressure", "Pressure [MPa], positive pushes into the surface", "FORCE_WIND", 3),
     ("contact", "Contact (rigid obstacle)",
      "These faces may touch a rigid plane / sphere / cylinder that moves into the part "
-     "(elastomer materials only)", "MOD_PHYSICS", 4),
+     "(elastomers, or Large deflection on)", "MOD_PHYSICS", 4),
+    ("torque", "Torque", "Moment [N mm] that turns the faces about their centroid "
+     "(right-hand rule, no net force)", "FILE_REFRESH", 5),
+]
+
+TORQUE_AXIS_ITEMS = [
+    ("POS_Z", "+Z", "Turns counter-clockwise seen from +Z", "SORT_DESC", 0),
+    ("NEG_Z", "-Z", "", "SORT_ASC", 1),
+    ("POS_X", "+X", "", "FORWARD", 2), ("NEG_X", "-X", "", "BACK", 3),
+    ("POS_Y", "+Y", "", "FORWARD", 4), ("NEG_Y", "-Y", "", "BACK", 5),
+    ("CUSTOM", "Custom vector", "Enter Mx, My, Mz", "EMPTY_ARROWS", 6),
 ]
 
 OBSTACLE_KINDS = [
@@ -114,6 +124,22 @@ def _msh_changed(self, context):
         pass
 
 
+def _animate_changed(self, context):
+    from . import anim, ops
+    for o in ops._result_objects():
+        try:
+            anim.set_animate(o, self.animate, self.deform_scale)
+            o.data.update()
+        except Exception as e:    # never break the property update
+            print("[BlendFEA] animate:", e)
+    anim.tag_redraw()
+
+
+def _redraw(self, context):
+    from . import anim
+    anim.tag_redraw()
+
+
 def _deform_changed(self, context):
     from .ops import deform_scale_changed
     deform_scale_changed(self, context)
@@ -133,6 +159,13 @@ class BlendFEABC(bpy.types.PropertyGroup):
     force_dir: EnumProperty(name="Direction", items=FORCE_DIR_ITEMS, default="NEG_Z")
     force: FloatVectorProperty(name="Force [N]", size=3, default=(0.0, 0.0, -10.0), subtype="XYZ")
     pressure: FloatProperty(name="Pressure [MPa]", default=0.1, step=1, precision=4)
+    torque_mag: FloatProperty(name="Torque [N mm]", default=100.0, min=0.0,
+                              description="Moment about the axis (1 N m = 1000 N mm)")
+    torque_axis: EnumProperty(name="Axis", items=TORQUE_AXIS_ITEMS, default="POS_Z",
+                              description="Right-hand rule: thumb along the axis, fingers "
+                                          "turn the way the faces are twisted")
+    torque: FloatVectorProperty(name="Torque [N mm]", size=3, default=(0.0, 0.0, 100.0),
+                                subtype="XYZ")
     disp: FloatVectorProperty(name="Displacement [mm]", size=3, default=(0.0, 0.0, 0.0),
                               subtype="XYZ", precision=4)
     disp_mask: BoolVectorProperty(name="Constrain", size=3, default=(False, False, True),
@@ -159,6 +192,13 @@ class BlendFEABC(bpy.types.PropertyGroup):
 
 
 class BlendFEAJobProps(bpy.types.PropertyGroup):
+    planar_mode: EnumProperty(
+        name="2D model", default="plane_stress",
+        items=[("plane_stress", "Plane stress", "Thin plate, free to get thinner (most flat "
+                "flexures, laser-cut and printed parts)"),
+               ("plane_strain", "Plane strain", "Long prismatic part held at both ends along "
+                "the extrusion (no thickness change)")],
+        description="How the 2D cross-section stands for the real part (2D meshes only)")
     msh_path: StringProperty(name="Mesh (.msh)", subtype="FILE_PATH", update=_msh_changed,
                              description="Tagged Gmsh volume mesh (normally the one made in step 3)")
     msh_mtime: StringProperty(default="")       # repr(os.path.getmtime) when last read
@@ -179,6 +219,7 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
     analysis: EnumProperty(name="Analysis", default="static", items=[
         ("static", "Linear static", "Solve and check failure"),
         ("hyperelastic", "Hyperelastic", "Large deformation (elastomers)"),
+        ("large_deflection", "Large deflection", "Geometrically nonlinear, stiff materials"),
         ("mesh_check", "Mesh check only", "Load mesh, report groups/areas/mass - no solve")])
     # Items come from the server (materials.py); stored numbers are stable per name
     material: EnumProperty(name="Material", items=_material_items, default=0,
@@ -195,7 +236,28 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
         ("mixed_up", "Mixed u-p", "Displacement + pressure (no locking)"),
         ("displacement", "Displacement only", "Faster; only for compressible materials")])
     load_steps: IntProperty(name="Load steps", default=10, min=1, max=500,
-                            description="Increments from 0 to the full load (more = more robust)")
+                            description="Increments from 0 to the full load (more = more robust; "
+                                        "20-40 to resolve a snap-through curve)")
+    large_deflection: BoolProperty(
+        name="Large deflection", default=False,
+        description="Geometrically nonlinear solve for flexures, compliant mechanisms, snap-fits "
+                    "and bistable parts: large rotations, the material's E and nu, and its stress "
+                    "check. Drive the part with a prescribed displacement to follow a snap-through")
+    load_path: EnumProperty(name="Load path", default="OUT", items=[
+        ("OUT", "Out", "0 to the full load / stroke"),
+        ("OUT_BACK", "Out and back", "0 to the full load / stroke and back to 0: the whole "
+                                     "actuation cycle, shows whether the part returns the same way")],
+        description="How the loads and prescribed displacements are stepped")
+    duty: EnumProperty(name="Duty", default="SINGLE", items=[
+        ("SINGLE", "Single", "A few actuations: checked against the material strength"),
+        ("CYCLIC", "Repeated", "Flexed many times (flexures, living hinges, snap-fits in daily "
+                               "use): the peak strain is also checked against the material's "
+                               "repeated-flexing limit")],
+        description="How often the part is flexed")
+    fatigue_strain_pct: FloatProperty(
+        name="Allowed strain [%]", default=0.0, min=0.0, soft_max=5.0, precision=2, step=5,
+        description="Peak strain allowed for repeated flexing (0 = the material's typical "
+                    "value). Use your own cyclic test data when you have it")
     stiffness_scale: FloatProperty(name="Stiffness scale", default=1.0, min=0.01, max=2.0,
                                    description="Multiply E (e.g. 0.7-0.9 for partial infill)")
     strength_scale: FloatProperty(name="Strength scale", default=1.0, min=0.01, max=2.0,
@@ -238,6 +300,14 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
         update=_deform_changed,
         description="How much the displacement is exaggerated on the result: "
                     "0 = undeformed, 1 = true scale, 50 = fifty times")
+    animate: BoolProperty(
+        name="Animate stroke", default=False, update=_animate_changed,
+        description="Play the load steps on the timeline (Space): the part moves through the "
+                    "whole stroke. Off: the result step the colours belong to")
+    show_curve: BoolProperty(
+        name="Graph in viewport", default=True, update=_redraw,
+        description="Force-stroke curve (or load curve) of the newest result in the 3D view, "
+                    "with a marker at the step shown")
 
 
 classes = (BlendFEAPreferences, BlendFEAMshGroup, BlendFEABC, BlendFEAJobProps)

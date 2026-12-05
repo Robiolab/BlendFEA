@@ -121,3 +121,40 @@ def test_missing_material_blocks_submit():
            NS(group="top", type="force", enabled=True, disp=(0, 0, 0), disp_mask=(False,) * 3)]
     assert core.checklist(_props("PLA", bcs), True) == []
     assert any("not on this server" in m for m in core.checklist(_props("PETG", bcs), True))
+
+
+def test_large_deflection_spec():
+    """Stiff material + Large deflection -> 'large_deflection' with a load path, contact
+    allowed; switched off it is linear static again."""
+    base = dict(enabled=True, disp=(0, 0, 0), disp_mask=(False,) * 3, ob_point=(0, 0, 0),
+                ob_normal=(0, 0, -1), ob_motion=(0, 0, -2), ob_radius=1.0)
+    bcs = [NS(group="base", type="fixed", **base),
+           NS(group="top", type="displacement", **{**base, "disp": (0, -3, 0),
+                                                    "disp_mask": (True, True, True)}),
+           NS(group="side", type="contact", ob_kind="plane", ob_object=None, **base)]
+    p = _props("PETG", bcs, large_deflection=True, load_path="OUT_BACK", element_order="2")
+    assert core.solve_analysis(p) == "large_deflection"
+    assert core.checklist(p, True, "large_deflection") == []
+    spec = core.build_spec(p, analysis=core.solve_analysis(p))
+    assert spec["hyperelastic"] == {"load_steps": 7, "load_path": [1.0, 0.0], "duty": "single"}
+    assert "fatigue_strain" not in spec["material"]["overrides"]
+    assert matlib.get("PETG")["fatigue_strain"] == 0.008        # offline snapshot
+    assert core.validate_spec(spec, ["base", "top", "side"]) == []
+    server = os.path.join(SERVER_REPO, "server")
+    if os.path.isdir(server):
+        pytest.importorskip("pydantic")
+        sys.path.insert(0, server)
+        from fxserver.spec import JobSpec
+        JobSpec.model_validate(spec)
+    p.duty, p.fatigue_strain_pct = "CYCLIC", 1.2
+    spec = core.build_spec(p, analysis=core.solve_analysis(p))
+    assert spec["hyperelastic"]["duty"] == "cyclic"
+    assert spec["material"]["overrides"]["fatigue_strain"] == 0.012
+    if os.path.isdir(server):
+        JobSpec.model_validate(spec)
+    p.large_deflection = False
+    assert "fatigue_strain" not in core.build_spec(p, analysis="static")["material"]["overrides"]
+    assert core.solve_analysis(p) == "static"
+    assert any("Large deflection" in m for m in core.checklist(p, True, "static"))
+    p.material, p.large_deflection = "Ecoflex-00-30", True     # elastomers stay hyperelastic
+    assert core.solve_analysis(p) == "hyperelastic"

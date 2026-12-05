@@ -7,6 +7,7 @@ Usage:
   python -m matching_library inspect <msh_file>
   python -m matching_library inspect-bc <json> <step>
   python -m matching_library visualize <json> <msh> [--output <png>]
+  python -m matching_library planar <json> <output>
 
 Subcommands:
   run          Full pipeline: STEP file + bc_groups JSON -> tagged .msh v4
@@ -14,6 +15,7 @@ Subcommands:
   inspect      Inspect a .msh file: element counts, physical groups, surfaces
   inspect-bc   Cross-reference bc_groups.json surface tags against STEP geometry
   visualize    Visualize BC group surfaces on the mesh with PyVista
+  planar       2D mesh of a flat extruded part (cross-section, groups on its edges)
 """
 
 import argparse
@@ -32,7 +34,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     subparsers = parser.add_subparsers(
-        dest="subcommand", metavar="{run,tag,inspect,inspect-bc,visualize}"
+        dest="subcommand", metavar="{run,tag,inspect,inspect-bc,visualize,planar}"
     )
 
     # ---- run subcommand ----
@@ -88,6 +90,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path for output PNG (interactive window if omitted)",
     )
 
+    planar_parser = subparsers.add_parser(
+        "planar",
+        help="2D mesh of a flat extruded part: vertices/triangles/groups JSON -> 2D .msh",
+    )
+    planar_parser.add_argument("json", help="Path to the planar part JSON")
+    planar_parser.add_argument("output", help="Path for the output .msh file")
+
     return parser
 
 
@@ -117,6 +126,10 @@ def main() -> int:
             inspect_msh(args.msh)
         elif args.subcommand == "inspect-bc":
             inspect_bc_groups(args.json, args.step)
+        elif args.subcommand == "planar":
+            from matching_library.planar import run_planar
+            run_planar(args.json, args.output)
+            print(f"Output written to {args.output}")
         elif args.subcommand == "visualize":
             visualize_bc_groups(args.json, args.msh, args.output)
         return 0

@@ -12,7 +12,8 @@
   "target_sf": 2.0,
   "notes": "Brittle, creeps under sustained load and softens above ~50 C. Use SF >= 2-3 for sustained loads.",
   "label": "PLA (FDM)",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.005
  },
  "PLA+": {
   "description": "Toughened PLA (PLA+/PLA Pro), FDM, 100% infill (typical)",
@@ -27,7 +28,8 @@
   "target_sf": 2.0,
   "notes": "",
   "label": "PLA+ (FDM)",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.0055
  },
  "PETG": {
   "description": "PETG, FDM, 100% infill (typical)",
@@ -42,7 +44,8 @@
   "target_sf": 2.0,
   "notes": "Good layer adhesion, more ductile than PLA.",
   "label": "PETG (FDM)",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.008
  },
  "ABS": {
   "description": "ABS, FDM, 100% infill (typical)",
@@ -57,7 +60,8 @@
   "target_sf": 2.0,
   "notes": "Layer adhesion very sensitive to enclosure temperature.",
   "label": "ABS (FDM)",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.006
  },
  "ASA": {
   "description": "ASA, FDM, 100% infill (typical)",
@@ -72,7 +76,8 @@
   "target_sf": 2.0,
   "notes": "",
   "label": "ASA (FDM)",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.0065
  },
  "PA12-CF": {
   "description": "Carbon-filled nylon, FDM, 100% infill (typical)",
@@ -87,7 +92,8 @@
   "target_sf": 2.0,
   "notes": "Strongly anisotropic stiffness in reality; isotropic E is a simplification.",
   "label": "PA12-CF (FDM)",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.0045
  },
  "Resin-Standard": {
   "description": "Standard SLA/MSLA resin (typical)",
@@ -100,7 +106,8 @@
   "target_sf": 2.5,
   "notes": "Brittle.",
   "label": "Standard resin (SLA)",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.005
  },
  "Al-6061-T6": {
   "description": "Aluminium 6061-T6",
@@ -113,7 +120,8 @@
   "target_sf": 1.5,
   "notes": "",
   "label": "Aluminium 6061-T6",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.0014
  },
  "Steel-S235": {
   "description": "Structural steel S235",
@@ -126,7 +134,8 @@
   "target_sf": 1.5,
   "notes": "",
   "label": "Steel S235",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.0006
  },
  "Steel-S355": {
   "description": "Structural steel S355",
@@ -139,7 +148,8 @@
   "target_sf": 1.5,
   "notes": "",
   "label": "Steel S355",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.00085
  },
  "SS-304": {
   "description": "Stainless steel 304 (annealed)",
@@ -152,7 +162,8 @@
   "target_sf": 1.5,
   "notes": "",
   "label": "Stainless 304",
-  "analysis": "static"
+  "analysis": "static",
+  "fatigue_strain": 0.0012
  },
  "Ecoflex-00-30": {
   "description": "Smooth-On Ecoflex 00-30 platinum silicone (datasheet)",

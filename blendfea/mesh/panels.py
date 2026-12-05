@@ -140,6 +140,11 @@ class BLENDFEA_PT_MainPanel(bpy.types.Panel):
         r = box.row()
         r.scale_y = 1.4
         r.operator("blendfea.generate_mesh", text="Generate Mesh", icon='MOD_SOLIDIFY')
+        r = box.row(align=True)
+        r.prop(props, "planar")
+        if props.planar:
+            r.prop(props, "planar_axis", text="")
+            box.prop(props, "planar_mesh_size")
         if running:
             box.label(text=f"Generating mesh ... {ops.mesh_elapsed():.0f} s", icon='TIME')
         else:
