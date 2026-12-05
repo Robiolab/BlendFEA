@@ -199,8 +199,8 @@ class BLENDFEA_PT_material(_Base, bpy.types.Panel):
             box2.label(text=f"2D mesh: cross-section, thickness {pinfo['thickness']:.4g}",
                        icon="MESH_PLANE")
             box2.prop(p, "planar_mode", text="")
-            _wrap(box2, "Loads must lie in the cross-section; torques turn about the "
-                        "extrusion axis", icon="INFO", active=False)
+            _wrap(box2, "Loads must lie in the cross-section; torques and rotations turn "
+                        "about the extrusion axis", icon="INFO")
         if hyper:
             _wrap(L, "Elastomer: Solve runs a large-deformation hyperelastic analysis. "
                      "The check compares peak strain with the elongation at break.", icon="INFO")
@@ -444,6 +444,15 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
 
         if s or p.last_analysis == "mesh_check":
             self._legend(L, p, s)
+        rx = s.get("reactions") or d.get("reactions")
+        if rx:
+            box = L.box()
+            box.label(text="Support reactions (on the part, world axes)", icon="PINNED")
+            for g, txt in core.reaction_lines(rx):
+                col = box.column(align=True)
+                col.label(text=g, icon="DOT")
+                for part in txt.split("   "):
+                    col.label(text=part, icon="BLANK1")
         for w in warns:
             _wrap(L, w, 46, icon="ERROR")
 
@@ -473,9 +482,12 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
                         box.label(text="Deformation is 0: nothing moves", icon="ERROR")
                 box.prop(p, "show_curve")
                 c = anim.curve_of(newest)
+                if c.get("series"):
+                    box.prop(p, "curve_y")
+                yv, yl = core.curve_y(c, anim.y_choice(p))
                 s_ = anim.current_step(newest, context.scene, p.animate and p.deform_scale > 0)
                 box.label(text=f"{c['xlabel'].split(' [')[0]} {core.value_at(c['x'], s_):.3g}, "
-                               f"{c['ylabel'].split(' [')[0]} {core.value_at(c['y'], s_):.3g}"
+                               f"{yl.split(' [')[0]} {core.value_at(yv, s_):.3g}"
                                f"  (load {core.value_at(c['load'], s_) * 100:.0f}%)",
                           icon="GRAPH")
         if bpy.data.objects.get(p.source_object):

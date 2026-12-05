@@ -71,7 +71,8 @@ def import_frames(obj, folder, factor, scene, animate) -> bool:
     obj["fea_anim_start"], obj["fea_anim_spacing"] = start, spacing
     obj["fea_anim_frames"] = len(U)
     obj["fea_frames_scale"] = scale
-    obj["fea_curve"] = json.dumps(core.curve_from_frames(fr))
+    pf = json.loads(obj["fea_planar_frame"]) if "fea_planar_frame" in obj else None
+    obj["fea_curve"] = json.dumps(core.curve_from_frames(fr, pf or None))
     scene.frame_end = start + (len(U) - 1) * spacing
     set_animate(obj, animate, factor)
     obj.data.update()
@@ -158,6 +159,30 @@ def curve_of(obj):
     return c
 
 
+def y_choice(p):
+    """The chosen y-axis of the graph (a reaction series label) or None = default."""
+    v = getattr(p, "curve_y", "") or ""
+    return None if v in ("", "DEFAULT") else v
+
+
+_y_items_cache = []
+
+
+def curve_y_items(self, context):
+    """EnumProperty items: the default curve, then every reaction series of the newest
+    result (kept referenced: Blender needs the strings alive)."""
+    items = [("DEFAULT", "Drive / load curve", "The force-stroke (or load) curve")]
+    try:
+        obj = motion_target(context)
+        if obj is not None:
+            for k in curve_of(obj).get("series", {}):
+                items.append((k, k, f"Support reaction: {k}"))
+    except (AttributeError, ReferenceError, KeyError, ValueError):
+        pass
+    _y_items_cache[:] = items
+    return _y_items_cache
+
+
 # ------------------------------------------------------------------ viewport graph
 def _shader():
     import gpu
@@ -208,15 +233,17 @@ def draw_graph():
     if ctx.preferences.system.use_region_overlap and ctx.area:
         left = sum(r.width for r in ctx.area.regions if r.type == "TOOLS")
     paint(curve_of(obj), current_step(obj, scene, p.animate and p.deform_scale > 0),
-          (ctx.region.width, ctx.region.height), left, ui)
+          (ctx.region.width, ctx.region.height), left, ui, y_choice(p))
 
 
-def paint(c, s, vp, left=0, ui=1.0):
+def paint(c, s, vp, left=0, ui=1.0, y_choice=None):
     """Draw the graph of curve c with the marker at fractional step s, in pixel space of
-    a region of size vp (bottom-left corner, right of a `left` px wide toolbar)."""
+    a region of size vp (bottom-left corner, right of a `left` px wide toolbar).
+    y_choice: a key of c['series'] to plot instead of the default y."""
     import blf
     import gpu
-    x, y = c["x"], c["y"]
+    x = c["x"]
+    y, ylabel = core.curve_y(c, y_choice)
     if len(x) < 2:
         return
     W, H = 300 * ui, 192 * ui
@@ -266,10 +293,10 @@ def paint(c, s, vp, left=0, ui=1.0):
         return blf.dimensions(0, s_)[0]
 
     g = lambda v: f"{v:.3g}"  # noqa: E731
-    text(X0 + 8 * ui, Y0 + H - 16 * ui, f"{c['ylabel']} vs {c['xlabel']}")
+    text(X0 + 8 * ui, Y0 + H - 16 * ui, f"{ylabel} vs {c['xlabel']}")
     lf = core.value_at(c["load"], s) * 100
     unit = lambda lab: lab.split("[")[-1].rstrip("]") if "[" in lab else ""  # noqa: E731
-    now = f"{g(cxv)} {unit(c['xlabel'])}, {g(cyv)} {unit(c['ylabel'])}   load {lf:.0f}%"
+    now = f"{g(cxv)} {unit(c['xlabel'])}, {g(cyv)} {unit(ylabel)}   load {lf:.0f}%"
     text(X0 + 8 * ui, Y0 + H - 32 * ui, now, (1, 1, 1, 1))
     text(ax0 - w(g(yhi)) - 4 * ui, ay1 - fs * 0.5, g(yhi), grey)
     text(ax0 - w(g(ylo)) - 4 * ui, ay0 - fs * 0.3, g(ylo), grey)

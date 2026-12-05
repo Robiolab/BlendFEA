@@ -344,9 +344,82 @@ def srgb_to_linear(c):
 
 
 # ---------------------------------------------------------------- motion (frames.npz)
-def curve_from_frames(fr) -> dict:
+def frame_to_world(vec, frame: dict | None, point=False, units="mm"):
+    """A vector of a 2D job (cross-section frame: x, y, along the axis) in world axes.
+    point=True: a position [mm] -> world [mm] (the frame origin is in mesh units).
+    Without a frame (a 3D job) the vector is returned as it is."""
+    v = np.asarray(vec, float)
+    if frame is None:
+        return v
+    R = _frame_rows(frame)
+    w = v @ R
+    if point:
+        w = w + np.asarray(frame["origin"], float) * UNIT_TO_MM.get(units, 1.0)
+    return w
+
+
+def reactions_world(rx: dict, frame: dict | None = None, units="mm") -> dict:
+    """summary['reactions'] {group: {force, moment, point}} in world axes (2D jobs report
+    them in the cross-section frame)."""
+    out = {}
+    for g, r in (rx or {}).items():
+        out[g] = {k: (None if r.get(k) is None
+                      else frame_to_world(r[k], frame, k == "point", units).tolist())
+                  for k in ("force", "moment", "point")}
+    return out
+
+
+def reaction_lines(rx: dict) -> list[tuple[str, str]]:
+    """(group, 'F (..) N  |F| ..  M (..) N mm') per support, for the Results panel."""
+    def g3(v):
+        big = max((abs(c) for c in v), default=0.0)
+        return "(" + ", ".join(f"{(c if abs(c) > 1e-9 * big else 0.0):.3g}" for c in v) + ")"
+    out = []
+    for g, r in rx.items():
+        f, m = r.get("force"), r.get("moment")
+        txt = f"F {g3(f)} N" if f is not None else ""
+        if m is not None:
+            txt += f"   M {g3(m)} N mm"
+        out.append((g, txt))
+    return out
+
+
+def reaction_series(fr, frame: dict | None = None) -> dict:
+    """Per-step reaction components from frames.npz, keyed by a plot label such as
+    'clamp Mz [N mm]' (world axes). Empty for an older server."""
+    if "reaction_groups" not in fr:
+        return {}
+    groups = [str(g) for g in fr["reaction_groups"]]
+    out = {}
+    for key, arr, unit in (("F", fr["curve_reaction_force"], "N"),
+                           ("M", fr["curve_reaction_moment"], "N mm")):
+        A = np.asarray(arr, float)
+        if A.ndim != 3 or A.shape[1] != len(groups):
+            continue
+        if frame is not None:
+            A = A @ _frame_rows(frame)
+        for j, g in enumerate(groups):
+            for i, ax in enumerate("xyz"):
+                col = A[:, j, i]
+                if np.all(np.abs(np.nan_to_num(col)) < 1e-12):
+                    continue                  # e.g. Fz / Mx / My of a 2D job
+                out[f"{g} {key}{ax} [{unit}]"] = np.nan_to_num(col).tolist()
+            out[f"{g} |{key}| [{unit}]"] = np.linalg.norm(np.nan_to_num(A[:, j]), axis=1).tolist()
+    return out
+
+
+def curve_y(c: dict, choice: str | None):
+    """(y values, y label) of a viewport curve: the default, or a reaction series."""
+    ser = c.get("series") or {}
+    if choice and choice in ser:
+        return ser[choice], choice
+    return c["y"], c["ylabel"]
+
+
+def curve_from_frames(fr, frame: dict | None = None) -> dict:
     """Plot data for the viewport graph from a frames.npz mapping: force vs stroke of the
-    drive when there is one, else max displacement vs load. JSON-able."""
+    drive when there is one, else max displacement vs load; 'series' holds the support
+    reactions per step (other y-axes to choose from). JSON-able."""
     lf = np.asarray(fr["curve_load_factor"], float)
     d = np.asarray(fr["curve_drive_mm"], float)
     f = np.asarray(fr["curve_drive_N"], float)
@@ -361,7 +434,8 @@ def curve_from_frames(fr) -> dict:
     return {"x": x.tolist(), "y": y.tolist(), "xlabel": xl, "ylabel": yl,
             "load": lf.tolist(), "turn": int(np.argmax(x)) if len(x) else 0,
             "frame_step": np.asarray(fr["frame_step"], int).tolist(),
-            "results_step": int(fr["results_step"])}
+            "results_step": int(fr["results_step"]),
+            "series": reaction_series(fr, frame)}
 
 
 def anim_spacing(n_frames: int) -> int:

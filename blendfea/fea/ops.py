@@ -294,8 +294,11 @@ def _timer():
         p.job_stage = (st.get("progress") or {}).get("stage", "")
         p.job_error = st.get("error") or ""
         p.last_analysis = st.get("analysis", p.last_analysis)
-        p.job_summary = json.dumps({"summary": st.get("summary") or {},
-                                    "warnings": st.get("warnings") or []})
+        brief = dict(st.get("summary") or {})
+        old = json.loads(p.job_summary) if p.job_summary else {}
+        if (old.get("summary") or {}).get("reactions") and p.job_id == st["id"]:
+            brief["reactions"] = old["summary"]["reactions"]   # world axes, from the import
+        p.job_summary = json.dumps({"summary": brief, "warnings": st.get("warnings") or []})
         _apply_mesh_info(p, st.get("mesh"))
     if err:
         p.job_state = "error"
@@ -705,6 +708,12 @@ def import_results(context, folder, scene=None):
             res = json.load(fh)
         summ = res.get("summary") or {}
         frame = ((res.get("spec") or {}).get("client") or {}).get("planar_frame")
+        rx = res.get("reactions") or summ.get("reactions")
+        if rx:     # world axes (a 2D job reports them in its cross-section frame)
+            js = json.loads(p.job_summary) if p.job_summary else {}
+            js.setdefault("summary", {})["reactions"] = core.reactions_world(
+                rx, frame, (res.get("spec") or {}).get("units", "mm"))
+            p.job_summary = json.dumps(js)
     except (OSError, ValueError):
         pass
     planar = "dim" in d and int(d["dim"]) == 2

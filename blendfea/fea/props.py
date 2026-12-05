@@ -304,6 +304,12 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
         name="Animate stroke", default=False, update=_animate_changed,
         description="Play the load steps on the timeline (Space): the part moves through the "
                     "whole stroke. Off: the result step the colours belong to")
+    curve_y: EnumProperty(
+        name="Y axis", items=lambda self, ctx: __import__(
+            __package__ + ".anim", fromlist=["anim"]).curve_y_items(self, ctx),
+        update=_redraw,
+        description="What the viewport graph plots against the stroke: the drive curve, or "
+                    "a component of a support reaction")
     show_curve: BoolProperty(
         name="Graph in viewport", default=True, update=_redraw,
         description="Force-stroke curve (or load curve) of the newest result in the 3D view, "
