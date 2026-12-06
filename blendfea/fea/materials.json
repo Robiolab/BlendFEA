@@ -11,9 +11,9 @@
   "Ss": 20.0,
   "target_sf": 2.0,
   "notes": "Brittle, creeps under sustained load and softens above ~50 C. Use SF >= 2-3 for sustained loads.",
+  "fatigue_strain": 0.005,
   "label": "PLA (FDM)",
-  "analysis": "static",
-  "fatigue_strain": 0.005
+  "analysis": "static"
  },
  "PLA+": {
   "description": "Toughened PLA (PLA+/PLA Pro), FDM, 100% infill (typical)",
@@ -27,9 +27,9 @@
   "Ss": 22.0,
   "target_sf": 2.0,
   "notes": "",
+  "fatigue_strain": 0.0055,
   "label": "PLA+ (FDM)",
-  "analysis": "static",
-  "fatigue_strain": 0.0055
+  "analysis": "static"
  },
  "PETG": {
   "description": "PETG, FDM, 100% infill (typical)",
@@ -43,9 +43,9 @@
   "Ss": 22.0,
   "target_sf": 2.0,
   "notes": "Good layer adhesion, more ductile than PLA.",
+  "fatigue_strain": 0.008,
   "label": "PETG (FDM)",
-  "analysis": "static",
-  "fatigue_strain": 0.008
+  "analysis": "static"
  },
  "ABS": {
   "description": "ABS, FDM, 100% infill (typical)",
@@ -59,9 +59,9 @@
   "Ss": 15.0,
   "target_sf": 2.0,
   "notes": "Layer adhesion very sensitive to enclosure temperature.",
+  "fatigue_strain": 0.006,
   "label": "ABS (FDM)",
-  "analysis": "static",
-  "fatigue_strain": 0.006
+  "analysis": "static"
  },
  "ASA": {
   "description": "ASA, FDM, 100% infill (typical)",
@@ -75,9 +75,9 @@
   "Ss": 16.0,
   "target_sf": 2.0,
   "notes": "",
+  "fatigue_strain": 0.0065,
   "label": "ASA (FDM)",
-  "analysis": "static",
-  "fatigue_strain": 0.0065
+  "analysis": "static"
  },
  "PA12-CF": {
   "description": "Carbon-filled nylon, FDM, 100% infill (typical)",
@@ -91,9 +91,9 @@
   "Ss": 25.0,
   "target_sf": 2.0,
   "notes": "Strongly anisotropic stiffness in reality; isotropic E is a simplification.",
+  "fatigue_strain": 0.0045,
   "label": "PA12-CF (FDM)",
-  "analysis": "static",
-  "fatigue_strain": 0.0045
+  "analysis": "static"
  },
  "Resin-Standard": {
   "description": "Standard SLA/MSLA resin (typical)",
@@ -105,9 +105,9 @@
   "Xc": 80.0,
   "target_sf": 2.5,
   "notes": "Brittle.",
+  "fatigue_strain": 0.005,
   "label": "Standard resin (SLA)",
-  "analysis": "static",
-  "fatigue_strain": 0.005
+  "analysis": "static"
  },
  "Al-6061-T6": {
   "description": "Aluminium 6061-T6",
@@ -119,9 +119,9 @@
   "Su": 310.0,
   "target_sf": 1.5,
   "notes": "",
+  "fatigue_strain": 0.0014,
   "label": "Aluminium 6061-T6",
-  "analysis": "static",
-  "fatigue_strain": 0.0014
+  "analysis": "static"
  },
  "Steel-S235": {
   "description": "Structural steel S235",
@@ -133,9 +133,9 @@
   "Su": 360.0,
   "target_sf": 1.5,
   "notes": "",
+  "fatigue_strain": 0.0006,
   "label": "Steel S235",
-  "analysis": "static",
-  "fatigue_strain": 0.0006
+  "analysis": "static"
  },
  "Steel-S355": {
   "description": "Structural steel S355",
@@ -147,9 +147,9 @@
   "Su": 470.0,
   "target_sf": 1.5,
   "notes": "",
+  "fatigue_strain": 0.00085,
   "label": "Steel S355",
-  "analysis": "static",
-  "fatigue_strain": 0.00085
+  "analysis": "static"
  },
  "SS-304": {
   "description": "Stainless steel 304 (annealed)",
@@ -161,9 +161,9 @@
   "Su": 505.0,
   "target_sf": 1.5,
   "notes": "",
+  "fatigue_strain": 0.0012,
   "label": "Stainless 304",
-  "analysis": "static",
-  "fatigue_strain": 0.0012
+  "analysis": "static"
  },
  "Ecoflex-00-30": {
   "description": "Smooth-On Ecoflex 00-30 platinum silicone (datasheet)",
@@ -198,6 +198,56 @@
   "target_sf": 2.0,
   "notes": "Yeoh C10 = 0.11, C20 = 0.02 MPa as used in the Soft Robotics Toolkit PneuNets FEA (Harvard, fit to tension/compression tests). Shore 28A. Gu et al. 2020 report a small-strain E of 483.5 kPa for their batch (C10 = E/6 = 0.0806 MPa) - cure and mix ratio matter.",
   "label": "Elastosil M4601 (silicone)",
+  "analysis": "hyperelastic"
+ },
+ "TPU-95A": {
+  "description": "TPU 95A (Shore 95A, e.g. Ultimaker / Bambu TPU 95A; datasheet fit)",
+  "criterion": "strain",
+  "model": "yeoh",
+  "C10": 4.08702,
+  "C01": 0.0,
+  "C20": -0.0757314,
+  "C30": 0.000947322,
+  "K_over_mu": 25.0,
+  "density": 1.22,
+  "allow_strain": 5.6,
+  "datasheet_E": 26.0,
+  "datasheet_knee": [
+   1.55,
+   8.6
+  ],
+  "datasheet_break": [
+   6.8,
+   39.0
+  ],
+  "target_sf": 2.0,
+  "notes": "Yeoh fit (fit_yeoh_monotone) to the datasheet modulus, 'yield' knee and break, kept rising so the solver can follow it: about 6-12 % softer than the datasheet modulus at small strain. First loading only: TPU softens after the first cycles (Mullins effect) and is somewhat rate dependent. Printed parts are much weaker across the layers than along them, and the strain check does not see layers: keep the stretched direction in the print plane.",
+  "label": "TPU 95A (FDM, flexible)",
+  "analysis": "hyperelastic"
+ },
+ "TPU-85A": {
+  "description": "TPU 85A (Shore 85A, e.g. NinjaFlex; datasheet fit)",
+  "criterion": "strain",
+  "model": "yeoh",
+  "C10": 1.76315,
+  "C01": 0.0,
+  "C20": -0.0311222,
+  "C30": 0.000372035,
+  "K_over_mu": 25.0,
+  "density": 1.19,
+  "allow_strain": 6.6,
+  "datasheet_E": 12.0,
+  "datasheet_knee": [
+   1.65,
+   4.0
+  ],
+  "datasheet_break": [
+   7.6,
+   26.0
+  ],
+  "target_sf": 2.0,
+  "notes": "Yeoh fit (fit_yeoh_monotone) to the datasheet modulus, 'yield' knee and break, kept rising so the solver can follow it: about 6-12 % softer than the datasheet modulus at small strain. First loading only: TPU softens after the first cycles (Mullins effect) and is somewhat rate dependent. Printed parts are much weaker across the layers than along them, and the strain check does not see layers: keep the stretched direction in the print plane. Very flexible; print slowly with a direct-drive extruder.",
+  "label": "TPU 85A (FDM, very flexible)",
   "analysis": "hyperelastic"
  }
 }

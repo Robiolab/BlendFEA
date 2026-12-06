@@ -26,6 +26,7 @@ def test_snapshot_has_the_old_presets_and_flags():
     assert set(matlib.LEGACY) <= set(cat)
     assert {n for n in cat if matlib.is_fdm(n)} == {"PLA", "PLA+", "PETG", "ABS", "ASA", "PA12-CF"}
     assert matlib.is_hyper("Ecoflex-00-30") and matlib.is_hyper("Elastosil-M4601")
+    assert matlib.is_hyper("TPU-95A") and matlib.is_hyper("TPU-85A")     # TPU: elastomer
     assert not matlib.is_hyper("PLA")
     for n, m in cat.items():
         assert m.get("label") and m.get("analysis") in ("static", "hyperelastic"), n
@@ -157,4 +158,6 @@ def test_large_deflection_spec():
     assert core.solve_analysis(p) == "static"
     assert any("Large deflection" in m for m in core.checklist(p, True, "static"))
     p.material, p.large_deflection = "Ecoflex-00-30", True     # elastomers stay hyperelastic
+    assert core.solve_analysis(p) == "hyperelastic"
+    p.material = "TPU-95A"
     assert core.solve_analysis(p) == "hyperelastic"
