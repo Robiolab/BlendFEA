@@ -307,8 +307,7 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
         overrides["fatigue_strain"] = fat / 100.0
     spec = {
         # the lowest version the job needs, so older servers still take ordinary jobs
-        "api_version": (3 if any("schedule" in b for b in bcs) else
-                        2 if any(b["type"] in ("rigid", "spring") for b in bcs) else 1),
+        "api_version": fxclient.needed_api({"bcs": bcs}),
         "name": p.job_name or "blender job",
         "units": p.units,
         "analysis": analysis or p.analysis,

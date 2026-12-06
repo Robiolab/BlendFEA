@@ -47,6 +47,17 @@ def capabilities_for(api_version: int) -> list:
                    if api_version >= 2 else [])
 
 
+def needed_api(spec: dict) -> int:
+    """Lowest API version that accepts this spec, so older servers still take jobs
+    that use no newer feature."""
+    bcs = spec.get("bcs") or []
+    if any(b.get("schedule") is not None for b in bcs):
+        return 3
+    if any(b.get("type") in ("rigid", "spring") for b in bcs):
+        return 2
+    return 1
+
+
 class FxError(RuntimeError):
     """Error with a message meant for the user. `.code`: HTTP status, or
     'unreachable' / 'ssl' for connection problems."""
@@ -358,7 +369,7 @@ def main(argv=None):
         if a.cmd == "submit":
             with open(a.spec) as fh:
                 spec = json.load(fh)
-            spec.setdefault("api_version", API_VERSION)
+            spec.setdefault("api_version", needed_api(spec))
             st = c.submit(spec, a.mesh, progress=_bar("uploading"))
             print("submitted", st["id"])
             if a.wait or a.get:

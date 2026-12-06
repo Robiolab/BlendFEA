@@ -65,3 +65,11 @@ def test_capabilities_gate():
     caps2 = fxclient.capabilities_for(2)
     assert any("load schedules" in x for x in core.checklist(p, True, caps=caps2))
     assert core.checklist(p, True, caps=caps2 + ["schedule"]) == []
+
+
+def test_needed_api():
+    """The CLI and the add-on send the lowest API version a spec needs."""
+    assert fxclient.needed_api({"bcs": [{"type": "fixed"}, {"type": "force"}]}) == 1
+    assert fxclient.needed_api({"bcs": [{"type": "spring"}]}) == 2
+    assert fxclient.needed_api({"bcs": [{"type": "rigid", "schedule": [[0, 0], [1, 1]]}]}) == 3
+    assert fxclient.needed_api({}) == 1
