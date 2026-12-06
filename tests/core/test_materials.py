@@ -27,6 +27,11 @@ def test_snapshot_has_the_old_presets_and_flags():
     assert {n for n in cat if matlib.is_fdm(n)} == {"PLA", "PLA+", "PETG", "ABS", "ASA", "PA12-CF"}
     assert matlib.is_hyper("Ecoflex-00-30") and matlib.is_hyper("Elastosil-M4601")
     assert matlib.is_hyper("TPU-95A") and matlib.is_hyper("TPU-85A")     # TPU: elastomer
+    for n in ("Ecoflex-00-10", "Ecoflex-00-20", "Ecoflex-00-50", "DragonSkin-10",
+              "DragonSkin-20", "DragonSkin-30"):
+        assert matlib.is_hyper(n), n
+    assert not matlib.is_hyper("Resin-Tough") and not matlib.is_hyper("PMMA")
+    assert not matlib.is_fdm("Resin-Tough") and not matlib.is_fdm("PMMA")
     assert not matlib.is_hyper("PLA")
     for n, m in cat.items():
         assert m.get("label") and m.get("analysis") in ("static", "hyperelastic"), n
