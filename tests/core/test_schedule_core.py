@@ -73,3 +73,32 @@ def test_needed_api():
     assert fxclient.needed_api({"bcs": [{"type": "spring"}]}) == 2
     assert fxclient.needed_api({"bcs": [{"type": "rigid", "schedule": [[0, 0], [1, 1]]}]}) == 3
     assert fxclient.needed_api({}) == 1
+
+
+def test_kinematic_overlap():
+    """Same direction prescribed twice on one group with a schedule: the checklist says
+    so (the server rejects it); different directions or no schedule pass."""
+    def disp(mask, mode):
+        return _bc("top", "displacement", disp=(1, -1, 0), disp_mask=mask, **_sched(mode))
+
+    def probs(*bcs):
+        return [x for x in core.checklist(_props("PLA", [_bc("base", "fixed"), *bcs]), True)
+                if "both set" in x]
+
+    assert probs(disp((False, True, False), "HOLD"), disp((True, True, False), "LATE")) == [
+        "Group 'top': Displacement and Displacement both set Y and one has a schedule; "
+        "set each direction once (split the group, or merge the entries)"]
+    assert "X/Y/Z" in probs(_bc("top", "rigid", **_sched("HOLD")), _bc("top", "fixed"))[0]
+    assert probs(disp((False, True, False), "HOLD"), disp((True, False, False), "LATE")) == []
+    assert probs(disp((False, True, False), "PATH"), _bc("top", "fixed")) == []
+    assert probs(disp((False, True, False), "HOLD"), _bc("top", "force", **_sched("LATE"))) == []
+    # the server agrees (when its repo is next to this one)
+    import os
+    from test_planar_core import SERVER_REPO
+    if not os.path.isdir(os.path.join(SERVER_REPO, "server")):
+        return
+    bad = _props("PLA", [_bc("base", "fixed"), _bc("top", "rigid", **_sched("HOLD")),
+                         _bc("top", "fixed")], analysis="large_deflection", load_path="OUT",
+                 duty="SINGLE", element_order="2", units="mm")
+    with pytest.raises(Exception, match="both prescribe"):
+        _server_check(core.build_spec(bad))

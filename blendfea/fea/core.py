@@ -368,6 +368,37 @@ def _has_load(bcs, gravity) -> bool:
 SUPPORT_TYPES = ("fixed", "displacement", "rigid", "spring")
 
 
+def _prescribed(b) -> set[int]:
+    """Displacement components a BC entry prescribes (fixed, displacement, rigid)."""
+    if b.type in ("fixed", "rigid"):
+        return {0, 1, 2}
+    if b.type == "displacement":
+        return {i for i in range(3) if b.disp_mask[i]}
+    return set()
+
+
+def _scheduled(b) -> bool:
+    return b.type in SCHEDULED_TYPES and getattr(b, "schedule_mode", "PATH") != "PATH"
+
+
+def kinematic_overlaps(bcs) -> list[str]:
+    """Two entries on one group prescribing the same component, one of them scheduled:
+    the server rejects it (one value would silently win along the path)."""
+    probs = []
+    names = {"fixed": "Fixed", "displacement": "Displacement", "rigid": "Rigid motion"}
+    for i, a in enumerate(bcs):
+        for b in bcs[i + 1:]:
+            if not a.group or a.group != b.group or not (_scheduled(a) or _scheduled(b)):
+                continue
+            both = _prescribed(a) & _prescribed(b)
+            if both:
+                comp = "/".join("XYZ"[k] for k in sorted(both))
+                probs.append(f"Group '{a.group}': {names[a.type]} and {names[b.type]} both set "
+                             f"{comp} and one has a schedule; set each direction once "
+                             "(split the group, or merge the entries)")
+    return probs
+
+
 def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
     """Problems that block a submit (empty list = ready). Cheap: called from draw()."""
     probs = []
@@ -397,6 +428,7 @@ def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
                 parse_schedule(b.schedule_custom)
             except ValueError as e:
                 probs.append(f"Schedule of '{b.group}': {e}")
+    probs += kinematic_overlaps(active)
     if matlib.missing(p.material):
         probs.append(f"Material '{p.material}' is not on this server: pick another one")
     nonlinear = analysis in NONLINEAR
