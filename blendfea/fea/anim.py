@@ -20,6 +20,7 @@ from . import core
 PREFIX = "Step "
 _draw_handle = None
 _curve_cache = {}
+_field_cache = {}       # (object name, frames.npz path, mtime) -> per-frame colour fields
 
 
 def _blocks(obj):
@@ -73,6 +74,8 @@ def import_frames(obj, folder, factor, scene, animate) -> bool:
     obj["fea_frames_scale"] = scale
     pf = json.loads(obj["fea_planar_frame"]) if "fea_planar_frame" in obj else None
     obj["fea_curve"] = json.dumps(core.curve_from_frames(fr, pf or None))
+    if "frame_von_mises" in fr:
+        obj["fea_frames_path"] = os.path.abspath(path)
     scene.frame_end = start + (len(U) - 1) * spacing
     set_animate(obj, animate, factor)
     obj.data.update()
@@ -159,6 +162,30 @@ def curve_of(obj):
     return c
 
 
+def x_choice(p):
+    """The chosen x-axis of the graph (an amplitude series label) or None = default."""
+    v = getattr(p, "curve_x", "") or ""
+    return None if v in ("", "DEFAULT") else v
+
+
+_x_items_cache = []
+
+
+def curve_x_items(self, context):
+    """EnumProperty items: the default x (drive stroke or load), then the amplitude of
+    every scheduled BC of the newest result."""
+    items = [("DEFAULT", "Drive stroke / load", "The drive's stroke (or the load)")]
+    try:
+        obj = motion_target(context)
+        if obj is not None:
+            for k in curve_of(obj).get("xseries", {}):
+                items.append((k, k, f"Load schedule: {k}"))
+    except (AttributeError, ReferenceError, KeyError, ValueError):
+        pass
+    _x_items_cache[:] = items
+    return _x_items_cache
+
+
 def y_choice(p):
     """The chosen y-axis of the graph (a reaction series label) or None = default."""
     v = getattr(p, "curve_y", "") or ""
@@ -233,16 +260,17 @@ def draw_graph():
     if ctx.preferences.system.use_region_overlap and ctx.area:
         left = sum(r.width for r in ctx.area.regions if r.type == "TOOLS")
     paint(curve_of(obj), current_step(obj, scene, p.animate and p.deform_scale > 0),
-          (ctx.region.width, ctx.region.height), left, ui, y_choice(p))
+          (ctx.region.width, ctx.region.height), left, ui, y_choice(p), x_choice(p))
 
 
-def paint(c, s, vp, left=0, ui=1.0, y_choice=None):
+def paint(c, s, vp, left=0, ui=1.0, y_choice=None, x_choice=None):
     """Draw the graph of curve c with the marker at fractional step s, in pixel space of
     a region of size vp (bottom-left corner, right of a `left` px wide toolbar).
-    y_choice: a key of c['series'] to plot instead of the default y."""
+    y_choice: a key of c['series'] to plot instead of the default y; x_choice: a key of
+    c['xseries'] (a schedule amplitude) instead of the drive stroke."""
     import blf
     import gpu
-    x = c["x"]
+    x, xlabel, t = core.curve_x(c, x_choice)
     y, ylabel = core.curve_y(c, y_choice)
     if len(x) < 2:
         return
@@ -264,7 +292,6 @@ def paint(c, s, vp, left=0, ui=1.0, y_choice=None):
     _draw(shader, poly, "LINE_STRIP", [(ax0, ay1), (ax0, ay0), (ax1, ay0)], grey, 1.0 * ui, vp)
     if ylo < 0 < yhi:
         _draw(shader, poly, "LINES", [px(xlo, 0), px(xhi, 0)], (0.6, 0.6, 0.6, 0.5), 1.0 * ui, vp)
-    t = c["turn"]
     if t < len(x) - 1:          # the way back first: the way out stays visible on top
         _draw(shader, poly, "LINE_STRIP", [px(a, b) for a, b in zip(x[t:], y[t:])],
               (1.0, 0.55, 0.2, 0.9), 3.0 * ui, vp)
@@ -293,15 +320,93 @@ def paint(c, s, vp, left=0, ui=1.0, y_choice=None):
         return blf.dimensions(0, s_)[0]
 
     g = lambda v: f"{v:.3g}"  # noqa: E731
-    text(X0 + 8 * ui, Y0 + H - 16 * ui, f"{ylabel} vs {c['xlabel']}")
+    text(X0 + 8 * ui, Y0 + H - 16 * ui, f"{ylabel} vs {xlabel}")
     lf = core.value_at(c["load"], s) * 100
     unit = lambda lab: lab.split("[")[-1].rstrip("]") if "[" in lab else ""  # noqa: E731
-    now = f"{g(cxv)} {unit(c['xlabel'])}, {g(cyv)} {unit(ylabel)}   load {lf:.0f}%"
+    now = f"{g(cxv)} {unit(xlabel)}, {g(cyv)} {unit(ylabel)}   load {lf:.0f}%"
     text(X0 + 8 * ui, Y0 + H - 32 * ui, now, (1, 1, 1, 1))
     text(ax0 - w(g(yhi)) - 4 * ui, ay1 - fs * 0.5, g(yhi), grey)
     text(ax0 - w(g(ylo)) - 4 * ui, ay0 - fs * 0.3, g(ylo), grey)
     text(ax0, Y0 + 10 * ui, g(xlo), grey)
     text(ax1 - w(g(xhi)), Y0 + 10 * ui, g(xhi), grey)
+
+
+# ------------------------------------------------------------------ colours per frame
+def _fields(obj):
+    """Per-frame colour fields of a result (cached), or None (older server, file gone)."""
+    path = obj.get("fea_frames_path")
+    if not path or not os.path.isfile(path):
+        return None
+    key = (obj.name, path, os.path.getmtime(path))
+    f = _field_cache.get(key)
+    if f is None:
+        for k in [k for k in _field_cache if k[0] == obj.name]:
+            del _field_cache[k]
+        fr = np.load(path)
+        pf = json.loads(obj["fea_planar_frame"]) if "fea_planar_frame" in obj else None
+        f = core.frame_fields(fr, pf or None)
+        if f and f["von_mises"].shape[1] != len(obj.data.vertices):
+            f = {}
+        if f:
+            f["_vmax_disp"] = float(f["disp_magnitude"].max()) or 1.0
+        _field_cache[key] = f
+    return f or None
+
+
+def _write_colors(obj, name, rgb):
+    from .ops import _set_colors
+    _set_colors(obj.data, name, rgb)
+    obj.data.update()
+
+
+def color_frame(obj, scene, field):
+    """Colour `field` of obj for the timeline's current frame; True if it did."""
+    f = _fields(obj)
+    if f is None or field not in f:
+        return False
+    t = core.frame_index(scene.frame_current + scene.frame_subframe,
+                         int(obj["fea_anim_start"]), int(obj["fea_anim_spacing"]),
+                         int(obj["fea_anim_frames"]))
+    summ = json.loads(obj.get("fea_summary", "{}") or "{}")
+    vmax = f["_vmax_disp"] if field == "disp_magnitude" else None
+    _write_colors(obj, field, core.field_rgb(field, core.field_at(f[field], t), summ, vmax))
+    obj["fea_colors_live"] = field
+    return True
+
+
+def restore_colors(obj):
+    """Back to the result step's colours after animated ones."""
+    field = obj.get("fea_colors_live")
+    if not field:
+        return
+    a = obj.data.attributes.get(f"fea_{field}")
+    if a is not None:
+        v = np.empty(len(obj.data.vertices), np.float32)
+        a.data.foreach_get("value", v)
+        summ = json.loads(obj.get("fea_summary", "{}") or "{}")
+        rgb = core.field_rgb(field, v, summ)
+        if rgb is not None:
+            _write_colors(obj, field, rgb)
+    del obj["fea_colors_live"]
+
+
+@bpy.app.handlers.persistent
+def on_frame_change(scene, depsgraph=None):
+    """Recolour the newest animated result for the frame (von Mises, strain or
+    displacement; the safety factor keeps the result step's colours)."""
+    p = getattr(scene, "fx_cae", None)
+    if p is None:
+        return
+    for obj in [o for o in bpy.data.objects if has_motion(o) and "fea_frames_path" in o]:
+        try:
+            live = p.animate and p.deform_scale > 0
+            cur = obj.get("fea_colors_live")
+            if cur and (not live or cur != p.color_field):
+                restore_colors(obj)
+            if live:
+                color_frame(obj, scene, p.color_field)
+        except (ReferenceError, KeyError, ValueError, OSError, RuntimeError) as e:
+            print("[BlendFEA] frame colours:", e)
 
 
 def tag_redraw(context=None):
@@ -314,6 +419,8 @@ def tag_redraw(context=None):
 
 def register():
     global _draw_handle
+    if on_frame_change not in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.append(on_frame_change)
     if not bpy.app.background:
         _draw_handle = bpy.types.SpaceView3D.draw_handler_add(draw_graph, (), "WINDOW",
                                                               "POST_PIXEL")
@@ -321,6 +428,9 @@ def register():
 
 def unregister():
     global _draw_handle
+    if on_frame_change in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.remove(on_frame_change)
+    _field_cache.clear()
     if _draw_handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_draw_handle, "WINDOW")
         _draw_handle = None

@@ -730,17 +730,9 @@ def import_results(context, folder, scene=None):
     me.from_pydata(pts.tolist(), [], tris.tolist())
     me.update()
 
-    target = summ.get("target_safety_factor") or 2.0
-    if "sf" in d:
-        _set_colors(me, "sf", core.sf_colors(d["sf"], target))
-    if "von_mises" in d:
-        _set_colors(me, "von_mises", core.seq_colors(d["von_mises"],
-                                                     summ.get("max_von_mises_excl_supports_MPa")))
-    if "disp_magnitude" in d:
-        _set_colors(me, "disp_magnitude", core.seq_colors(d["disp_magnitude"]))
-    if "strain_max" in d:
-        _set_colors(me, "strain_max", core.seq_colors(
-            np.maximum(d["strain_max"], 0.0), summ.get("max_strain_excl_supports")))
+    for k in ("sf", "von_mises", "disp_magnitude", "strain_max"):
+        if k in d:          # the same scales the animated colours use (core.field_rgb)
+            _set_colors(me, k, core.field_rgb(k, d[k], summ))
     bcp = np.zeros(len(pts), int)   # per-triangle BC id spread to points
     np.maximum.at(bcp, tris.ravel(), np.repeat(d["bc"], 3))
     _set_colors(me, "bc", core.bc_colors(bcp))
@@ -855,6 +847,8 @@ class BLENDFEA_OT_color_by(bpy.types.Operator):
             if self.field in ca:
                 ca.active_color = ca[self.field]
                 o.data.update()
+        from . import anim
+        anim.on_frame_change(context.scene)     # animated colours follow the new field
         _shade_vertex_colors()
         return {"FINISHED"}
 

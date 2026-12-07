@@ -137,6 +137,7 @@ def _animate_changed(self, context):
             o.data.update()
         except Exception as e:    # never break the property update
             print("[BlendFEA] animate:", e)
+    anim.on_frame_change(context.scene)        # colours of this frame, or back to the result
     anim.tag_redraw()
 
 
@@ -292,6 +293,12 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
         ("OUT_BACK", "Out and back", "0 to the full load / stroke and back to 0: the whole "
                                      "actuation cycle, shows whether the part returns the same way")],
         description="How the loads and prescribed displacements are stepped")
+    control: EnumProperty(name="Stepping", default="LOAD", items=[
+        ("LOAD", "Load steps", "Step the loads and strokes from 0 to full. A Force or Torque "
+                               "cannot be followed past a force peak: the solve stops there"),
+        ("ARC", "Arc length", "Follow the curve through force peaks and snap-back: a Force or "
+                              "Torque drive shows the whole snap-through too (server API v4)")],
+        description="How the nonlinear solve steps along the load path")
     duty: EnumProperty(name="Duty", default="SINGLE", items=[
         ("SINGLE", "Single", "A few actuations: checked against the material strength"),
         ("CYCLIC", "Repeated", "Flexed many times (flexures, living hinges, snap-fits in daily "
@@ -354,6 +361,12 @@ class BlendFEAJobProps(bpy.types.PropertyGroup):
         update=_redraw,
         description="What the viewport graph plots against the stroke: the drive curve, or "
                     "a component of a support reaction")
+    curve_x: EnumProperty(
+        name="X axis", items=lambda self, ctx: __import__(
+            __package__ + ".anim", fromlist=["anim"]).curve_x_items(self, ctx),
+        update=_redraw,
+        description="What the viewport graph plots along x: the drive stroke (or load), or "
+                    "the amplitude of a BC with its own load schedule")
     show_curve: BoolProperty(
         name="Graph in viewport", default=True, update=_redraw,
         description="Force-stroke curve (or load curve) of the newest result in the 3D view, "

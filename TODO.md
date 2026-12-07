@@ -102,8 +102,7 @@ Open points:
   - Tests: server `tests/test_schedule.py` (5: preload-hold-stroke, out-and-back keeps the
     preload, history at the breakpoints, linear end value, spec checks); client
     `tests/core/test_schedule_core.py`.
-  - Open: the viewport graph could plot against a scheduled BC's amplitude; the drive is
-    still picked by type, so name it (`hyperelastic.drive`) when a preload BC would win.
+  - The viewport graph can plot against a scheduled BC's amplitude ("X axis").
   - Coordination: the crab-claw-26 session was no longer reachable when step 4 started
     (not listed, bridge 404); it has not reviewed step 4.
 - Later (design only):
@@ -119,16 +118,28 @@ Open points:
       `fxclient.py submit spec.json part.msh --wait`, to sweep dimensions and compare curves.
       2D makes such sweeps cheap.
 
-## 6. Arc-length solver (snap-back)
-- [ ] When the stroke itself reverses, stepping the displacement cannot follow the curve.
-      `stroke.py` flags it in `jumps_at_mm`.
-- [ ] Add a Riks/Crisfield arc-length option in `hyperelastic.py`: arc length on (u, lambda)
-      with a cylindrical constraint. The load stepping is already parameterised by path
-      length `s`.
+## 6. Arc-length solver (snap-back): done (2026-12-06)
+- [x] `hyperelastic.control: "arc_length"` (API v4; "Stepping: Arc length" in the add-on):
+      Riks on (u, s), normal-plane corrector, lands on path corners, schedule breakpoints
+      and the end under load control. A force or torque drive now traces the whole snap
+      (peak, negative valley, far branch). `stroke.snap_back_at_mm` when the stroke
+      itself turns back. Server `tests/test_arc_length.py` (7).
+- [ ] Not tried yet on a real snap-back part (only the stroke reading is unit-tested
+      for it).
+
+## 8. Review follow-ups (2026-12-06)
+- [x] Scheduled BCs sharing a group get distinct history keys; overlapping scheduled
+      kinematic BCs are rejected (server and checklist).
+- [x] Loads, rigid motions and the drive kept per BC (a force and a torque on one
+      face); supports on one group give one reaction; an ambiguous named drive is
+      rejected.
+- [x] Self-contact warning from the surface motion (`solver/gaps.py`).
+- [x] Per-frame von Mises stress and strain in `frames.npz`; the add-on recolours the
+      result while the stroke plays (safety factor stays at the result step).
 
 ## Known limitations / ideas
-- Colours don't change during the animation: they stay those of the result step. Per-frame
-  stress would need more data in `frames.npz`.
+- Animated colours cover von Mises, strain and displacement; the safety factor (which
+  needs the full stress tensor and the material criterion) stays at the result step.
 - The fatigue strains are rough design values. Only the peak tensile strain is checked, not
   the strain range; that matters for parts flipping between two bent states.
 - Sharp inside corners dominate the safety factor (e.g. the chevron beam-to-anchor joint):

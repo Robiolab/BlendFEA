@@ -307,7 +307,7 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
         overrides["fatigue_strain"] = fat / 100.0
     spec = {
         # the lowest version the job needs, so older servers still take ordinary jobs
-        "api_version": fxclient.needed_api({"bcs": bcs}),
+        "api_version": 1,            # set below from the whole spec
         "name": p.job_name or "blender job",
         "units": p.units,
         "analysis": analysis or p.analysis,
@@ -323,6 +323,8 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
     if spec["analysis"] in NONLINEAR or matlib.is_hyper(p.material):
         hs = {"load_steps": int(p.load_steps),
               "load_path": LOAD_PATHS.get(getattr(p, "load_path", "OUT"), [1.0])}
+        if getattr(p, "control", "LOAD") == "ARC":
+            hs["control"] = "arc_length"
         if spec["analysis"] == "large_deflection":
             hs["duty"] = "cyclic" if getattr(p, "duty", "SINGLE") == "CYCLIC" else "single"
         else:
@@ -331,6 +333,7 @@ def build_spec(p, client_info: dict | None = None, analysis: str | None = None) 
             if spec["element_order"] == 1 and p.hyper_formulation != "displacement":
                 spec["element_order"] = 2      # mixed u-p needs P2/P1
         spec["hyperelastic"] = hs
+    spec["api_version"] = fxclient.needed_api(spec)
     return spec
 
 
@@ -429,6 +432,11 @@ def checklist(p, mesh_ok: bool, analysis="static", caps=None) -> list[str]:
             except ValueError as e:
                 probs.append(f"Schedule of '{b.group}': {e}")
     probs += kinematic_overlaps(active)
+    nl = analysis in NONLINEAR or matlib.is_hyper(p.material)
+    if (nl and getattr(p, "control", "LOAD") == "ARC" and caps is not None
+            and "arc_length" not in caps):
+        probs.append("This server is too old for arc length (needs API v4): update it, or "
+                     "set Stepping back to 'Load steps'")
     if matlib.missing(p.material):
         probs.append(f"Material '{p.material}' is not on this server: pick another one")
     nonlinear = analysis in NONLINEAR
@@ -548,6 +556,26 @@ def reaction_series(fr, frame: dict | None = None) -> dict:
     return out
 
 
+def amplitude_series(fr) -> dict:
+    """Per-step amplitude [%] of every BC with its own load schedule (frames.npz),
+    keyed by a plot label such as 'clamp amplitude [%]'. Empty without schedules."""
+    if "amplitude_groups" not in fr:
+        return {}
+    a = np.asarray(fr["curve_amplitude"], float)
+    return {f"{g} amplitude [%]": (a[:, i] * 100.0).tolist()
+            for i, g in enumerate(str(x) for x in fr["amplitude_groups"])}
+
+
+def curve_x(c: dict, choice: str | None):
+    """(x values, x label, turn index) of a viewport curve: the default (drive stroke or
+    load), or the amplitude of a scheduled BC. turn: where the way back starts."""
+    ser = c.get("xseries") or {}
+    if choice and choice in ser:
+        x = ser[choice]
+        return x, choice, int(np.argmax(x)) if len(x) else 0
+    return c["x"], c["xlabel"], c["turn"]
+
+
 def curve_y(c: dict, choice: str | None):
     """(y values, y label) of a viewport curve: the default, or a reaction series."""
     ser = c.get("series") or {}
@@ -575,7 +603,54 @@ def curve_from_frames(fr, frame: dict | None = None) -> dict:
             "load": lf.tolist(), "turn": int(np.argmax(x)) if len(x) else 0,
             "frame_step": np.asarray(fr["frame_step"], int).tolist(),
             "results_step": int(fr["results_step"]),
-            "series": reaction_series(fr, frame)}
+            "series": reaction_series(fr, frame), "xseries": amplitude_series(fr)}
+
+
+def frame_index(frame: float, start: int, spacing: int, n: int) -> float:
+    """Fractional index into the stored frames at a timeline frame."""
+    if n <= 1:
+        return 0.0
+    return min(max((frame - start) / max(spacing, 1), 0.0), n - 1)
+
+
+def field_rgb(name: str, values, summ: dict, vmax: float | None = None):
+    """Colours of a result field as on import (the same scales), or None for a field
+    without a colour map. vmax overrides the scale of the sequential maps."""
+    v = np.asarray(values, float)
+    if name == "sf":
+        return sf_colors(v, summ.get("target_safety_factor") or 2.0)
+    if name == "von_mises":
+        return seq_colors(v, vmax or summ.get("max_von_mises_excl_supports_MPa"))
+    if name == "disp_magnitude":
+        return seq_colors(v, vmax)
+    if name == "strain_max":
+        return seq_colors(np.maximum(v, 0.0), vmax or summ.get("max_strain_excl_supports"))
+    return None
+
+
+def frame_fields(fr, frame: dict | None = None) -> dict:
+    """Per-frame values of the colour fields from frames.npz, (n_frames, n) each, in
+    the point order of the result mesh (a 2D result: both caps of the extrusion).
+    Empty for an older server (no per-frame stress)."""
+    if "frame_von_mises" not in fr:
+        return {}
+    U = np.asarray(fr["displacement"], float) / float(fr["unit_factor"])
+    out = {"von_mises": np.asarray(fr["frame_von_mises"], np.float32),
+           "strain_max": np.asarray(fr["frame_strain"], np.float32)}
+    if frame is not None:
+        out = {k: np.concatenate([v, v], axis=1) for k, v in out.items()}
+        U = planar_frames_to_3d(U, frame)
+    out["disp_magnitude"] = np.linalg.norm(U, axis=2).astype(np.float32)
+    return out
+
+
+def field_at(F: np.ndarray, t: float) -> np.ndarray:
+    """Frames F (n_frames, n) linearly interpolated at a fractional frame index."""
+    i = min(int(t), len(F) - 2) if len(F) > 1 else 0
+    if len(F) == 1:
+        return F[0]
+    a = t - i
+    return (1 - a) * F[i] + a * F[i + 1]
 
 
 def anim_spacing(n_frames: int) -> int:

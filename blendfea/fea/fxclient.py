@@ -34,7 +34,7 @@ import uuid
 import zipfile
 
 __version__ = "0.3.0"
-API_VERSION = 3          # newest fxserver.API_VERSION this client speaks (v1, v2 still work)
+API_VERSION = 4          # newest fxserver.API_VERSION this client speaks (older still work)
 USER_AGENT = f"fxclient/{__version__}"   # urllib's default UA is blocked by some proxies
 DEFAULT_SERVER = "https://fea.roboticos.co"
 
@@ -51,6 +51,8 @@ def needed_api(spec: dict) -> int:
     """Lowest API version that accepts this spec, so older servers still take jobs
     that use no newer feature."""
     bcs = spec.get("bcs") or []
+    if (spec.get("hyperelastic") or {}).get("control") == "arc_length":
+        return 4
     if any(b.get("schedule") is not None for b in bcs):
         return 3
     if any(b.get("type") in ("rigid", "spring") for b in bcs):

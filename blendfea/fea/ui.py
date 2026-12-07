@@ -289,15 +289,18 @@ class BLENDFEA_PT_analysis(_Base, bpy.types.Panel):
             col.prop(p, "hyper_formulation", text="")
             col.prop(p, "load_steps")
             col.prop(p, "load_path", text="")
+            L.row(align=True).prop(p, "control", expand=True)
         else:
             L.prop(p, "large_deflection")
             if p.large_deflection:
                 _wrap(L, "Nonlinear solve for flexures and snap-fits. To see a snap-through, "
-                         "push with a Displacement (not a Force); the report shows the "
-                         "force-stroke curve.", icon="INFO", active=False)
+                         "push with a Displacement, or use Arc length (then a Force works "
+                         "too); the report shows the force-stroke curve.", icon="INFO",
+                      active=False)
                 col = L.column(align=True)
                 col.prop(p, "load_steps")
                 col.prop(p, "load_path", text="")
+                L.row(align=True).prop(p, "control", expand=True)
                 row = L.row(align=True)
                 row.label(text="Flexed:")
                 row.prop(p, "duty", expand=True)
@@ -612,11 +615,17 @@ class BLENDFEA_PT_results(_Base, bpy.types.Panel):
                         box.label(text="Deformation is 0: nothing moves", icon="ERROR")
                 box.prop(p, "show_curve")
                 c = anim.curve_of(newest)
+                if c.get("xseries"):
+                    box.prop(p, "curve_x")
                 if c.get("series"):
                     box.prop(p, "curve_y")
+                xv, xl, _ = core.curve_x(c, anim.x_choice(p))
                 yv, yl = core.curve_y(c, anim.y_choice(p))
                 s_ = anim.current_step(newest, context.scene, p.animate and p.deform_scale > 0)
-                box.label(text=f"{c['xlabel'].split(' [')[0]} {core.value_at(c['x'], s_):.3g}, "
+                if p.animate and p.color_field == "sf":
+                    box.label(text="Safety factor colours stay those of the result step",
+                              icon="INFO")
+                box.label(text=f"{xl.split(' [')[0]} {core.value_at(xv, s_):.3g}, "
                                f"{yl.split(' [')[0]} {core.value_at(yv, s_):.3g}"
                                f"  (load {core.value_at(c['load'], s_) * 100:.0f}%)",
                           icon="GRAPH")
